@@ -1,0 +1,68 @@
+name: Verify client skills
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  test:
+    name: Python 3.11 on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - name: Check out exact revision
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          persist-credentials: false
+      - name: Install Python 3.11
+        uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.11'
+      - name: Install uv 0.13.5
+        uses: astral-sh/setup-uv@e06108dd0aef18192324c70427afc47652e63a82 # v7.5.0
+        with:
+          version: '0.13.5'
+          enable-cache: false
+      - name: Install exact hashed test dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          PY=.venv/bin/python
+          if [ -x .venv/Scripts/python.exe ]; then PY=.venv/Scripts/python.exe; fi
+          uv venv .venv --python 3.11
+          uv pip sync --python "$PY" --require-hashes requirements-dev.lock
+      - name: Run offline unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          PY=.venv/bin/python
+          if [ -x .venv/Scripts/python.exe ]; then PY=.venv/Scripts/python.exe; fi
+          "$PY" -m pytest -q
+          "$PY" -m ruff check scripts shared tests
+          "$PY" -m ruff format --check scripts shared tests
+          PYTHONPYCACHEPREFIX="${RUNNER_TEMP}/kubetee-skills-compile-cache" \
+            "$PY" -m compileall -q scripts shared tests
+      - name: Validate and package every candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          PY=.venv/bin/python
+          if [ -x .venv/Scripts/python.exe ]; then PY=.venv/Scripts/python.exe; fi
+          "$PY" scripts/skill_tools.py validate .
+          "$PY" scripts/skill_tools.py package . dist/candidate
+          "$PY" scripts/skill_tools.py package . dist/repeat
+          for file in dist/candidate/*.zip; do
+            cmp -- "$file" "dist/repeat/${file##*/}"
+          done
+          git diff --check

@@ -1,0 +1,28 @@
+# Compatibility and release status
+
+This file distinguishes source compatibility from an actually published client artifact. Do not read an intended package name as evidence of Hub availability.
+
+## Initial package matrix
+
+| Package | Version | Runtime target | Source status | Hub publication | Client installation read-back |
+|---|---|---|---|---|---|
+| `kubetee-gateway-quickstart` | 0.1.0 | OpenAI-compatible KubeTEE client gateway | In development | Pending exact-digest approval | Not performed |
+| `kubetee-model-discovery` | 0.1.0 | Client-scoped LiteLLM model list | In development | Pending exact-digest approval | Not performed |
+| `kubetee-request-troubleshooting` | 0.1.0 | LiteLLM chat completion and streaming diagnostics | In development | Pending exact-digest approval | Not performed |
+| `kubetee-attestation-verification` | 0.2.0 | `kubetee.attestation.v2` and the independent KubeTEE verifier | In development | Pending exact-digest approval | Not performed |
+
+## Client support boundaries
+
+All packages are designed to expose the open Agent Skills package shape: root `SKILL.md`, YAML frontmatter, and optional accompanying files. Support for invoking a skill is not implied by support for downloading it.
+
+| Consumer | What must be proved before a supported claim |
+|---|---|
+| Claude Code / Cursor / other `skills`-CLI clients | Public discovery or source selection, install of the exact approved package, archive digest/member inspection, correct destination, documented removal |
+| Direct LiteLLM invocation | Exact skill ID, target provider, mapped tools/injected instructions, mocked protocol shape, then an explicitly authorized real small request |
+| Hermes | A working path through the current Hermes Agent Skills installer. Curl, ZIP inspection, or success in another agent is not a substitute |
+
+No publication, production credential use, billable model completion, live gateway mutation, or client-system installation has been performed merely by adding source files.
+
+## Evidence update policy
+
+At publication, this file records the source commit, package SHA-256, Hub URL/index revision, independent scanner report, and the selected client's actual test result. It also records unsupported or untested lanes and known service/version boundaries. Revocation is reported separately from the fact of installed-copy removal.
