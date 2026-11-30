@@ -41,6 +41,20 @@ jobs:
           PY=.venv/bin/python
           if [ -f .venv/Scripts/python.exe ]; then PY=.venv/Scripts/python.exe; fi
           uv venv .venv --python 3.11
+          if [ "${RUNNER_OS:-}" = "Windows" ]; then
+            python --version
+            python - <<'PY'
+          import os
+          from pathlib import Path
+          for raw in [".venv", ".venv/Scripts", ".venv/Scripts/python.exe", ".venv/Scripts/python3.exe"]:
+              path = Path(raw)
+              print("[DEBUG-win-venv]", repr(raw), "cwd=", Path.cwd(), "exists=", path.exists(), "file=", path.is_file(), "symlink=", path.is_symlink(), "resolved=", path.resolve(strict=False))
+              if path.is_symlink():
+                  print("[DEBUG-win-venv] link-target=", repr(os.readlink(path)))
+              if path.is_dir():
+                  print("[DEBUG-win-venv] child-names=", sorted(child.name for child in path.iterdir()))
+          PY
+          fi
           uv pip sync --python "$PY" --require-hashes requirements-dev.lock
       - name: Run offline unit tests
         shell: bash
