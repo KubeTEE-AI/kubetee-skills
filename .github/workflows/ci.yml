@@ -39,7 +39,7 @@ jobs:
         run: |
           set -euo pipefail
           PY=.venv/bin/python
-          if [ -x .venv/Scripts/python.exe ]; then PY=.venv/Scripts/python.exe; fi
+          if [ -f .venv/Scripts/python.exe ]; then PY=.venv/Scripts/python.exe; fi
           uv venv .venv --python 3.11
           uv pip sync --python "$PY" --require-hashes requirements-dev.lock
       - name: Run offline unit tests
@@ -47,7 +47,7 @@ jobs:
         run: |
           set -euo pipefail
           PY=.venv/bin/python
-          if [ -x .venv/Scripts/python.exe ]; then PY=.venv/Scripts/python.exe; fi
+          if [ -f .venv/Scripts/python.exe ]; then PY=.venv/Scripts/python.exe; fi
           "$PY" -m pytest -q
           "$PY" -m ruff check scripts shared tests
           "$PY" -m ruff format --check scripts shared tests
@@ -58,7 +58,7 @@ jobs:
         run: |
           set -euo pipefail
           PY=.venv/bin/python
-          if [ -x .venv/Scripts/python.exe ]; then PY=.venv/Scripts/python.exe; fi
+          if [ -f .venv/Scripts/python.exe ]; then PY=.venv/Scripts/python.exe; fi
           "$PY" scripts/skill_tools.py validate .
           "$PY" scripts/skill_tools.py package . dist/candidate
           "$PY" scripts/skill_tools.py package . dist/repeat
