@@ -104,10 +104,17 @@ Run from this skill directory and invoke every runbook command with `terminal`.
    report-only check, then `accept` with the identical inputs after exit 0.
    Both also take collect's `tls_leaf.der` and `manifest.json` and require
    every bound file to have the exact size and SHA-256 that `collect` recorded,
-   so the leaf the verifier checked is the one from the evidence connection.
-   `verdict` never changes state. `accept` reruns the guard and exact report
-   coverage, binds request/evidence/reference/registry/TLS-leaf/report hashes
-   (the leaf as `tls_leaf_sha256`) to the nonce and revision, and persists only
+   so the stored leaf is the one `collect` captured on the evidence connection.
+   `verdict` and `accept` also require that leaf's public key to be the
+   quote-bound key in the evidence: the SHA-256 of its SubjectPublicKeyInfo
+   must equal both the SHA-256 of the key in the evidence's report-data
+   statement (`pkix_pubkey_b64url`, which the verifier checks against the
+   quote) and the keyset's `spki_sha256` for `llm.kubetee.ai`. The helper
+   cannot see which leaf the verifier read, so give the verifier that same
+   `$RUN/tls_leaf.der`. `verdict` never changes state. `accept` reruns the
+   guard and exact report coverage, binds
+   request/evidence/reference/registry/TLS-leaf/report hashes (the leaf as
+   `tls_leaf_sha256`) to the nonce and revision, and persists only
    then. `ACCEPT` prints only accepted entry count and registry floor, never
    source evidence or a machine identity.
 
@@ -180,8 +187,10 @@ generations of a production rollout are entries. So a PASS can come from any
 signed release entry, not only the document's current tuple, and the line then
 names that entry's image:
 `PASS reference-measurement signed release entry <image_ref> launch_measurement+host_data+report_version`.
-Compare `<image_ref>` with the release you expect when that matters. A
-reference without the list is matched against its current tuple.
+Compare `<image_ref>` with the release you expect when that matters. The
+helper requires one of the two exact PASS shapes but does not check which
+release `<image_ref>` names. A reference without the list is matched against
+its current tuple.
 `request-binding` requires the v2 statement context to be exactly
 `llm.kubetee.ai/tls-possession/<keyset_digest>`; evidence bound to any other
 context fails.

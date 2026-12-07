@@ -376,10 +376,17 @@ pinned JWKS path as the value of `--ear-jwks`:
 
 Require `RESULT-COVERAGE PASS ... state unchanged`. Bounded evidence,
 reference, registry, request and report inputs are each capped at 4 MiB.
-`--tls-leaf` is the same `tls_leaf.der` the verifier read, and `--manifest` is
-the `manifest.json` that `collect` wrote. Every bound file (request, evidence,
-reference, registry and leaf) must have the exact size and SHA-256 that
-`collect` recorded, so a leaf from any other handshake is rejected. The
+`--tls-leaf` is `$RUN/tls_leaf.der`, and `--manifest` is the `manifest.json`
+that `collect` wrote. Every bound file (request, evidence, reference, registry
+and leaf) must have the exact size and SHA-256 that `collect` recorded, so the
+stored leaf is the one `collect` captured on the evidence connection.
+`verdict` and `accept` also require that leaf's public key to be the
+quote-bound key in the evidence: the SHA-256 of its SubjectPublicKeyInfo must
+equal both the SHA-256 of the key in the evidence's report-data statement
+(`pkix_pubkey_b64url`, which the verifier checks against the quote) and the
+keyset's `spki_sha256` for `llm.kubetee.ai`. A leaf that is not a DER X.509
+certificate is rejected. The helper cannot see which leaf the verifier read,
+so give the verifier that same `$RUN/tls_leaf.der`, as in step 7. The
 manifest is local bookkeeping, not authentication: it ties the files of one
 capture together.
 
@@ -403,8 +410,11 @@ legacy output is rejected. The `tls-key-custody` PASS must be the exact line
 shown in step 7. `SKIP registry-match (no TDX backend relay in this
 SNP envelope)` is admitted only because the same evidence passed the no-TDX
 guard. The pinned source may additionally emit exact `PASS registry-signature
-ed25519` and one `keyset_digest sha256:<64hex>` line. Unknown extra PASS checks,
-unknown statuses, duplicate outcomes, or missing required checks fail.
+ed25519`. A passing report has one `keyset_digest sha256:<64hex>` line, and
+the helper requires exactly one, equal to the evidence's
+`bindings.keyset_digest`, so a report produced from evidence with a different
+keyset is rejected. Unknown extra PASS checks, unknown statuses, duplicate
+outcomes, or missing required checks fail.
 
 `reference-measurement` has two pinned PASS shapes. A reference without a
 signed `release_measurements` list must match its current tuple:
@@ -422,11 +432,14 @@ PASS reference-measurement signed release entry <image_ref> launch_measurement+h
 ```
 
 So a PASS can come from any signed release entry, not only the current tuple.
-Compare `<image_ref>` with the release you expect when that matters; the
-helper requires a `reference-measurement` PASS but does not restrict which
-shape it has. At this pin `request-binding` also requires the v2 statement
-context to be exactly `llm.kubetee.ai/tls-possession/<keyset_digest>`, so
-evidence bound to any other context fails.
+The helper requires one of these two exact lines, with an `<image_ref>` in the
+verifier's own grammar
+(`ghcr.io/kubetee-ai/litellm-database:<tag>@sha256:<64 lowercase hex>`), but
+does not check which release it names: compare `<image_ref>` with the release
+you expect when that matters. At this pin `request-binding` also requires the
+v2 statement context to be exactly
+`llm.kubetee.ai/tls-possession/<keyset_digest>`, so evidence bound to any
+other context fails.
 
 An unavailable, malformed or signature-invalid registry is an evidence gap.
 A valid signed registry with no matching active record is a rejection. Neither

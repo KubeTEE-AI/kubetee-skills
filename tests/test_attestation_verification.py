@@ -1,9 +1,12 @@
 """Synthetic tests for the bounded public SNP evidence audit helpers.
 
 No live evidence, service identity, credential, or network transport is used here.
-The real-socket transport tests are in test_attestation_transport.py.
+The real-socket transport tests are in test_attestation_transport.py. TLS leaves
+are real DER certificates that the openssl CLI makes at test time (the
+tls_material fixture in conftest.py); the evidence names their keys.
 """
 
+import base64
 import hashlib
 import json
 import multiprocessing
@@ -55,6 +58,8 @@ REQUIRED_CHECKS = (
     "tls-key-custody",
 )
 TLS_KEY_CUSTODY_PASS = "PASS tls-key-custody the connection key is the quote-bound per-boot key"
+# Synthetic: the verifier recomputes the real digest over JCS(keyset).
+KEYSET_DIGEST = "sha256:" + "cd" * 32
 VERIFIER_COMMIT = "77bb4b52c4c2595ed9c2191e4e4d31c2a07184b2"
 # The bundled lock was generated at the previous pin; both upstream workspace
 # manifests are byte-identical at VERIFIER_COMMIT.
@@ -66,13 +71,51 @@ def make_evidence():
         "spec_version": "kubetee.attestation.v2",
         "nonce": FRESH,
         "report_data_input": "kubetee.attestation.v2",
-        "bindings": {"version": "kubetee.attestation.v2"},
+        "bindings": {"version": "kubetee.attestation.v2", "keyset_digest": KEYSET_DIGEST},
         "tee": "snp",
         "tee_type": "snp",
         "runtime_class": "kata-qemu-snp-runtime-rs",
         "keyset": {"not_after": "2026-11-30T12:00:01Z"},
         "evidence": {"snp": {"schema": "kubetee.snp-evidence/1"}},
     }
+
+
+def b64url(raw):
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def bound_evidence(leaf, *, nonce=FRESH):
+    """Synthetic v2 evidence naming leaf's key in the gateway's wire shape.
+
+    The JCS report_data_statement carries the key as unpadded base64url DER
+    SPKI, and keyset.tls_public_keys as its bare SHA-256 hex, as the gateway
+    overlay serves them. No quote binds anything here; that is the verifier's
+    check, not the helper's.
+    """
+
+    evidence = make_evidence()
+    evidence["nonce"] = nonce
+    statement = {
+        "context": "llm.kubetee.ai/tls-possession/" + KEYSET_DIGEST,
+        "keyset_digest": KEYSET_DIGEST,
+        "nonce": nonce,
+        "pkix_pubkey_b64url": b64url(leaf.spki),
+        "purpose": "kubetee.attestation.v2",
+    }
+    evidence["bindings"]["report_data_statement"] = json.dumps(
+        statement, sort_keys=True, separators=(",", ":")
+    )
+    evidence["keyset"]["tls_public_keys"] = [
+        {"domain": "llm.kubetee.ai", "spki_sha256": hashlib.sha256(leaf.spki).hexdigest()}
+    ]
+    return evidence
+
+
+@pytest.fixture
+def leaf(tls_material):
+    """The real DER leaf of the evidence connection, whose key the evidence names."""
+
+    return tls_material.replica_a
 
 
 def assert_rejected(change, **kwargs):
@@ -91,6 +134,7 @@ def assert_rejected(change, **kwargs):
 
 def healthy_report():
     exact = {
+        "reference-measurement": CURRENT_TUPLE_PASS,
         "snp-machine-identity": (
             "PASS snp-machine-identity chip_id allowlisted chip_id=" + "00" * 63 + "01"
         ),
@@ -104,7 +148,7 @@ def healthy_report():
         -2,
         "SKIP registry-match (no TDX backend relay in this SNP envelope)",
     )
-    lines.extend(("VERDICT PASS", "keyset_digest sha256:" + "cd" * 32))
+    lines.extend(("VERDICT PASS", "keyset_digest " + KEYSET_DIGEST))
     return "\n".join(lines) + "\n"
 
 
@@ -551,9 +595,9 @@ def test_local_json_inputs_are_bounded_regular_nofollow_files(tmp_path):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
-def test_cli_verifier_report_cannot_bypass_byte_cap(tmp_path, capsys):
+def test_cli_verifier_report_cannot_bypass_byte_cap(tmp_path, capsys, leaf):
     inputs = tmp_path / "cli-inputs"
-    write_audit_inputs(inputs)
+    write_audit_inputs(inputs, leaf)
     report = inputs / "verdict.txt"
     report.write_bytes(b" " * (4 * 1024 * 1024 + 1))
     argv = [
@@ -578,9 +622,9 @@ def test_cli_verifier_report_cannot_bypass_byte_cap(tmp_path, capsys):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
-def test_cli_init_query_verdict_and_accept_lifecycle(tmp_path, capsys):
+def test_cli_init_query_verdict_and_accept_lifecycle(tmp_path, capsys, leaf):
     inputs = tmp_path / "cli-lifecycle"
-    write_audit_inputs(inputs)
+    write_audit_inputs(inputs, leaf)
     state = tmp_path / "state.json"
     assert main(["init-state", str(state), "--registry", str(inputs / "registry.json")]) == 0
     assert "not an accepted attestation" in capsys.readouterr().out
@@ -611,16 +655,17 @@ def test_cli_init_query_verdict_and_accept_lifecycle(tmp_path, capsys):
     assert capsys.readouterr().out.strip() == "7"
 
 
-SYNTHETIC_LEAF = b"synthetic-der-leaf-of-the-evidence-connection"
-SUBSTITUTED_LEAF = b"synthetic-der-leaf-of-another-handshake"
 CAPTURE_FILES = ("evidence.json", "reference.json", "registry.json", "request.json", "tls_leaf.der")
 
 
-def collected_capture(root, *, nonce=FRESH, registry_version=7):
-    """Write a capture through the real collect(); one connection gave evidence and leaf."""
+def collected_capture(root, leaf, *, nonce=FRESH, registry_version=7, stored_leaf=None):
+    """Write a capture through the real collect(); one connection gave evidence and leaf.
 
-    evidence = make_evidence()
-    evidence["nonce"] = nonce
+    The evidence names leaf's key. stored_leaf, when given, is the DER leaf that
+    connection presented instead, as a TLS-inspection proxy would present its own.
+    """
+
+    evidence = bound_evidence(leaf, nonce=nonce)
     bodies = {
         REFERENCE_URL: json.dumps({"synthetic": "reference"}).encode(),
         REGISTRY_URL: json.dumps(
@@ -631,7 +676,9 @@ def collected_capture(root, *, nonce=FRESH, registry_version=7):
         root,
         nonce=nonce,
         fetcher=FakeFetcher(bodies),
-        evidence_capturer=same_connection(json.dumps(evidence).encode(), SYNTHETIC_LEAF),
+        evidence_capturer=same_connection(
+            json.dumps(evidence).encode(), leaf.der if stored_leaf is None else stored_leaf
+        ),
     )
     (root / "verdict.txt").write_text(healthy_report(), encoding="utf-8")
 
@@ -651,11 +698,13 @@ def cli_inputs(root, *, tls_leaf=None):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
-def test_cli_verdict_and_accept_bind_the_leaf_collected_with_the_evidence(tmp_path, capsys):
+def test_cli_verdict_and_accept_bind_the_leaf_collected_with_the_evidence(
+    tmp_path, capsys, leaf, tls_material
+):
     capture = tmp_path / "capture"
-    collected_capture(capture)
+    collected_capture(capture, leaf)
     substituted = tmp_path / "leaf-from-another-handshake.der"
-    substituted.write_bytes(SUBSTITUTED_LEAF)
+    substituted.write_bytes(tls_material.replica_b.der)
     private = tmp_path / "private"
     private.mkdir(mode=0o700)
     state = private / "state.json"
@@ -675,14 +724,16 @@ def test_cli_verdict_and_accept_bind_the_leaf_collected_with_the_evidence(tmp_pa
     assert main(["verdict", *cli_inputs(capture)]) == 0
     assert main(["accept", str(state), *cli_inputs(capture)]) == 0
     entry = audit.load_state(state)["accepted"][0]
-    assert entry["tls_leaf_sha256"] == "sha256:" + hashlib.sha256(SYNTHETIC_LEAF).hexdigest()
+    assert entry["tls_leaf_sha256"] == "sha256:" + hashlib.sha256(leaf.der).hexdigest()
 
 
 @pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
 @pytest.mark.parametrize("name", CAPTURE_FILES)
-def test_bound_inputs_reject_any_capture_file_that_differs_from_its_manifest_entry(tmp_path, name):
+def test_bound_inputs_reject_any_capture_file_that_differs_from_its_manifest_entry(
+    tmp_path, name, leaf
+):
     capture = tmp_path / "capture"
-    collected_capture(capture)
+    collected_capture(capture, leaf)
     changed = capture / name
     # A trailing space keeps every JSON document valid, so only the binding can fail.
     changed.write_bytes(changed.read_bytes() + b" ")
@@ -712,22 +763,22 @@ MANIFEST_DAMAGE = {
     ),
     "extra-entry-field": lambda manifest: _entry(manifest, "tls_leaf.der").update(note="x"),
     "string-size": lambda manifest: _entry(manifest, "tls_leaf.der").update(
-        size=str(len(SYNTHETIC_LEAF))
+        size=str(_entry(manifest, "tls_leaf.der")["size"])
     ),
     "wrong-size": lambda manifest: _entry(manifest, "tls_leaf.der").update(
-        size=len(SYNTHETIC_LEAF) + 1
+        size=_entry(manifest, "tls_leaf.der")["size"] + 1
     ),
     "uppercase-digest": lambda manifest: _entry(manifest, "tls_leaf.der").update(
-        sha256=hashlib.sha256(SYNTHETIC_LEAF).hexdigest().upper()
+        sha256=_entry(manifest, "tls_leaf.der")["sha256"].upper()
     ),
 }
 
 
 @pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
 @pytest.mark.parametrize("damage", MANIFEST_DAMAGE)
-def test_bound_inputs_require_the_exact_collect_manifest(tmp_path, damage):
+def test_bound_inputs_require_the_exact_collect_manifest(tmp_path, damage, leaf):
     capture = tmp_path / "capture"
-    collected_capture(capture)
+    collected_capture(capture, leaf)
     manifest = json.loads((capture / "manifest.json").read_text())
     MANIFEST_DAMAGE[damage](manifest)
     (capture / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -737,9 +788,9 @@ def test_bound_inputs_require_the_exact_collect_manifest(tmp_path, damage):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
-def test_accept_records_the_bound_tls_leaf_digest(tmp_path):
+def test_accept_records_the_bound_tls_leaf_digest(tmp_path, leaf):
     capture = tmp_path / "capture"
-    collected_capture(capture)
+    collected_capture(capture, leaf)
     state = tmp_path / "state.json"
     audit.init_state(state, {"version": 0})
 
@@ -761,9 +812,9 @@ def test_accept_records_the_bound_tls_leaf_digest(tmp_path):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
-def test_state_without_tls_leaf_digests_is_rejected(tmp_path):
+def test_state_without_tls_leaf_digests_is_rejected(tmp_path, leaf):
     capture = tmp_path / "capture"
-    collected_capture(capture)
+    collected_capture(capture, leaf)
     state = tmp_path / "state.json"
     audit.init_state(state, {"version": 0})
     audit.accept_audit(state, **accept_paths(capture), now=NOW)
@@ -777,6 +828,404 @@ def test_state_without_tls_leaf_digests_is_rejected(tmp_path):
     state.write_text(json.dumps(document), encoding="utf-8")
     with pytest.raises(AuditError, match="production schema"):
         audit.load_state(state)
+
+
+# --- The stored leaf's key must be the quote-bound key in the evidence -------
+
+QUOTE_BOUND = "^tls_leaf.der key is not the quote-bound key in the evidence$"
+KEYSET_PIN = "^tls_leaf.der key is not the keyset tls_public_keys key for llm.kubetee.ai$"
+NOT_A_CERTIFICATE = "^tls_leaf.der is not a DER X.509 certificate$"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+def test_a_stored_leaf_whose_key_is_not_the_quote_bound_key_is_rejected(
+    tmp_path, capsys, leaf, tls_material
+):
+    # collect ran through a TLS-inspection proxy: the evidence names the guest's
+    # key, but the evidence connection presented, and collect stored, the
+    # proxy's leaf. The manifest matches, and a verifier run on a leaf fetched
+    # elsewhere reports a healthy custody PASS.
+    capture = tmp_path / "capture"
+    collected_capture(capture, leaf, stored_leaf=tls_material.untrusted.der)
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    state = private / "state.json"
+    assert main(["init-state", str(state), "--registry", str(capture / "registry.json")]) == 0
+    capsys.readouterr()
+    before = state.read_bytes()
+
+    for command in (["verdict"], ["accept", str(state)]):
+        assert main([*command, *cli_inputs(capture)]) == 2
+        captured = capsys.readouterr()
+        assert captured.err == f"error: {QUOTE_BOUND[1:-1]}\n"
+        assert captured.out == ""
+    assert state.read_bytes() == before
+    with pytest.raises(AuditError, match=QUOTE_BOUND):
+        audit.verify_audit_inputs(**accept_paths(capture), now=NOW)
+
+
+def set_statement_key(evidence, spki):
+    statement = json.loads(evidence["bindings"]["report_data_statement"])
+    statement["pkix_pubkey_b64url"] = spki if isinstance(spki, str) else b64url(spki)
+    evidence["bindings"]["report_data_statement"] = json.dumps(
+        statement, sort_keys=True, separators=(",", ":")
+    )
+
+
+def keyset_entry(spki, domain="llm.kubetee.ai"):
+    return {"domain": domain, "spki_sha256": hashlib.sha256(spki).hexdigest()}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+def test_the_statement_key_must_be_the_stored_leaf_key(tmp_path, leaf, tls_material):
+    # The keyset still names the stored leaf; only the quote-bound key differs,
+    # as for a KBS-released serving key.
+    inputs = tmp_path / "inputs"
+    write_audit_inputs(inputs, leaf)
+    rewrite_evidence(inputs, lambda e: set_statement_key(e, tls_material.replica_b.spki))
+    with pytest.raises(AuditError, match=QUOTE_BOUND):
+        audit.verify_audit_inputs(**accept_paths(inputs), now=NOW)
+
+
+# binding.rs verify_spki_pin at the pin: the first tls_public_keys entry for
+# llm.kubetee.ai, with any leading "sha256:" removed, lowercased.
+def _pin_cases():
+    def first_other_key(leaf, other):
+        return [keyset_entry(other.spki), keyset_entry(leaf.spki)]
+
+    return {
+        "prefixed-uppercase": (
+            lambda leaf, other: [
+                {
+                    "domain": "llm.kubetee.ai",
+                    "spki_sha256": "sha256:" + hashlib.sha256(leaf.spki).hexdigest().upper(),
+                }
+            ],
+            None,
+        ),
+        "other-domain-first": (
+            lambda leaf, other: [
+                keyset_entry(other.spki, "kubetee.ai"),
+                keyset_entry(leaf.spki),
+            ],
+            None,
+        ),
+        "first-entry-wins": (
+            lambda leaf, other: [keyset_entry(leaf.spki), keyset_entry(other.spki)],
+            None,
+        ),
+        "repeated-prefix": (
+            lambda leaf, other: [
+                {
+                    "domain": "llm.kubetee.ai",
+                    "spki_sha256": "sha256:sha256:" + hashlib.sha256(leaf.spki).hexdigest(),
+                }
+            ],
+            None,
+        ),
+        "uppercase-prefix": (
+            lambda leaf, other: [
+                {
+                    "domain": "llm.kubetee.ai",
+                    "spki_sha256": "SHA256:" + hashlib.sha256(leaf.spki).hexdigest(),
+                }
+            ],
+            KEYSET_PIN,
+        ),
+        "domain-case": (
+            lambda leaf, other: [keyset_entry(leaf.spki, "LLM.kubetee.ai")],
+            "^evidence keyset names no TLS key for llm.kubetee.ai$",
+        ),
+        "first-entry-names-another-key": (first_other_key, KEYSET_PIN),
+        "another-key": (lambda leaf, other: [keyset_entry(other.spki)], KEYSET_PIN),
+        "no-entry-for-the-domain": (
+            lambda leaf, other: [keyset_entry(leaf.spki, "kubetee.ai")],
+            "^evidence keyset names no TLS key for llm.kubetee.ai$",
+        ),
+        "empty": (
+            lambda leaf, other: [],
+            "^evidence keyset names no TLS key for llm.kubetee.ai$",
+        ),
+        "not-a-list": (
+            lambda leaf, other: {"llm.kubetee.ai": keyset_entry(leaf.spki)},
+            "^evidence keyset.tls_public_keys must be a list$",
+        ),
+        "entry-not-an-object": (
+            lambda leaf, other: [keyset_entry(leaf.spki), "synthetic"],
+            "^evidence keyset.tls_public_keys entries need string domain and spki_sha256$",
+        ),
+        "numeric-digest": (
+            lambda leaf, other: [{"domain": "llm.kubetee.ai", "spki_sha256": 7}],
+            "^evidence keyset.tls_public_keys entries need string domain and spki_sha256$",
+        ),
+        "missing-domain": (
+            lambda leaf, other: [keyset_entry(leaf.spki), {"spki_sha256": "00" * 32}],
+            "^evidence keyset.tls_public_keys entries need string domain and spki_sha256$",
+        ),
+    }
+
+
+PIN_CASES = _pin_cases()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+@pytest.mark.parametrize("case", PIN_CASES)
+def test_the_stored_leaf_key_must_be_the_keyset_tls_key_the_verifier_pins(
+    tmp_path, leaf, tls_material, case
+):
+    keys, error = PIN_CASES[case]
+    inputs = tmp_path / "inputs"
+    write_audit_inputs(inputs, leaf)
+    rewrite_evidence(
+        inputs,
+        lambda e: e["keyset"].update(tls_public_keys=keys(leaf, tls_material.replica_b)),
+    )
+    if error is None:
+        audit.verify_audit_inputs(**accept_paths(inputs), now=NOW)
+    else:
+        with pytest.raises(AuditError, match=error):
+            audit.verify_audit_inputs(**accept_paths(inputs), now=NOW)
+
+
+STATEMENT_SHAPE = (
+    "^evidence bindings.report_data_statement must be a JSON object "
+    "with a pkix_pubkey_b64url string$"
+)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+@pytest.mark.parametrize(
+    "statement",
+    [None, 7, "", "synthetic", "[]", '{"pkix_pubkey_b64url":7}', "{}", '{"a":1,"a":2}'],
+    ids=["missing", "number", "empty", "not-json", "array", "numeric-key", "no-key", "duplicate"],
+)
+def test_the_statement_must_name_the_quote_bound_key(tmp_path, leaf, statement):
+    inputs = tmp_path / "inputs"
+    write_audit_inputs(inputs, leaf)
+
+    def change(evidence):
+        if statement is None:
+            del evidence["bindings"]["report_data_statement"]
+        else:
+            evidence["bindings"]["report_data_statement"] = statement
+
+    rewrite_evidence(inputs, change)
+    with pytest.raises(AuditError, match=STATEMENT_SHAPE):
+        audit.verify_audit_inputs(**accept_paths(inputs), now=NOW)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+@pytest.mark.parametrize(
+    "encode",
+    [
+        lambda spki: base64.urlsafe_b64encode(spki).decode(),
+        lambda spki: base64.b64encode(spki).decode(),
+        lambda spki: " " + b64url(spki) + "\n",
+    ],
+    ids=["padded-url-safe", "padded-standard", "surrounding-white-space"],
+)
+def test_every_statement_key_encoding_the_verifier_decodes_is_accepted(tmp_path, leaf, encode):
+    inputs = tmp_path / "inputs"
+    write_audit_inputs(inputs, leaf)
+    rewrite_evidence(inputs, lambda e: set_statement_key(e, encode(leaf.spki)))
+    audit.verify_audit_inputs(**accept_paths(inputs), now=NOW)
+
+
+# binding.rs decode_pkix_pubkey at the pin: reject only an empty value, trim
+# Unicode White_Space, pad to a multiple of four, then decode canonical
+# unpadded URL-safe base64 without the trailing "=", else canonical padded
+# standard base64 (base64 0.23: both reject nonzero trailing bits).
+DECODED_KEYS = {
+    "AAEC": b"\x00\x01\x02",
+    "-_8": b"\xfb\xff",
+    "-_8=": b"\xfb\xff",
+    "-_8==": b"\xfb\xff",
+    "+/8=": b"\xfb\xff",
+    "+/8": b"\xfb\xff",
+    " AAEC\n": b"\x00\x01\x02",
+    "\u3000AAEC\u2028": b"\x00\x01\x02",
+    "   ": b"",
+}
+UNDECODABLE_KEYS = {
+    "empty": "",
+    "mixed-alphabets": "-+8=",
+    "nonzero-trailing-bits": "AB",
+    "nonzero-trailing-bits-padded": "AB==",
+    "one-symbol": "A",
+    "inner-padding": "AA=A",
+    "inner-space": "AA AA",
+    "not-rust-white-space": "\x1cAAEC",
+    "non-ascii": "\u00c0AEC",
+}
+
+
+@pytest.mark.parametrize("value", DECODED_KEYS)
+def test_statement_keys_decode_as_the_pinned_verifier_decodes_them(value):
+    assert audit.decode_pkix_pubkey(value) == DECODED_KEYS[value]
+
+
+@pytest.mark.parametrize("case", UNDECODABLE_KEYS)
+def test_statement_keys_the_pinned_verifier_cannot_decode_are_rejected(case):
+    with pytest.raises(AuditError, match="^evidence pkix_pubkey_b64url is not valid base64$"):
+        audit.decode_pkix_pubkey(UNDECODABLE_KEYS[case])
+
+
+def tlv(tag, content):
+    if len(content) < 0x80:
+        return bytes([tag, len(content)]) + content
+    size = len(content).to_bytes((len(content).bit_length() + 7) // 8, "big")
+    return bytes([tag, 0x80 | len(size)]) + size + content
+
+
+SEQUENCE, INTEGER, BIT_STRING = 0x30, 0x02, 0x03
+ALGORITHM = tlv(0x06, b"\x2a\x03")
+KEY = tlv(BIT_STRING, b"\x00\x04\x01")
+SPKI = tlv(SEQUENCE, tlv(SEQUENCE, ALGORITHM) + KEY)
+SIGNATURE = tlv(SEQUENCE, b"") + tlv(BIT_STRING, b"\x00")
+
+
+def skeleton(
+    *,
+    tbs_tag=SEQUENCE,
+    version=b"",
+    serial=None,
+    names=None,
+    spki=SPKI,
+    after_spki=b"",
+    signature=SIGNATURE,
+):
+    """A certificate-shaped DER skeleton; only the structure the walk reads is real."""
+
+    if serial is None:
+        serial = tlv(INTEGER, b"\x01")
+    if names is None:
+        names = tlv(SEQUENCE, b"") * 4  # signature, issuer, validity, subject
+    tbs = tlv(tbs_tag, version + serial + names + spki + after_spki)
+    return tlv(SEQUENCE, tbs + signature)
+
+
+@pytest.mark.parametrize(
+    "certificate",
+    [
+        skeleton(),
+        skeleton(version=tlv(0xA0, tlv(INTEGER, b"\x02"))),
+        skeleton(after_spki=tlv(0xA3, tlv(SEQUENCE, b""))),
+    ],
+    ids=["v1", "v3", "extensions"],
+)
+def test_leaf_spki_returns_the_exact_subject_public_key_info(certificate):
+    assert audit.leaf_spki(certificate) == SPKI
+
+
+def test_leaf_spki_extracts_the_key_openssl_exported(tls_material):
+    for identity in (tls_material.replica_a, tls_material.replica_b, tls_material.untrusted):
+        assert audit.leaf_spki(identity.der) == identity.spki
+
+
+def leaf_of_size(size):
+    """A skeleton of exactly size bytes; near 1 MiB every length is 3-octet long form."""
+
+    overhead = len(skeleton(after_spki=tlv(0xA3, b"\x00" * size))) - size
+    leaf = skeleton(after_spki=tlv(0xA3, b"\x00" * (size - overhead)))
+    assert len(leaf) == size
+    return leaf
+
+
+def test_leaf_spki_rejects_a_leaf_over_the_tls_leaf_byte_limit():
+    assert audit.leaf_spki(leaf_of_size(audit.TLS_LEAF_MAX_BYTES)) == SPKI
+    with pytest.raises(AuditError, match=NOT_A_CERTIFICATE):
+        audit.leaf_spki(leaf_of_size(audit.TLS_LEAF_MAX_BYTES + 1))
+
+
+def nested(depth):
+    document = b""
+    for _ in range(depth):
+        document = tlv(SEQUENCE, document)
+    return document
+
+
+def outer_header(der):
+    """Split a DER element into its long-form length octets and its content."""
+
+    count = der[1] & 0x7F
+    assert der[1] & 0x80 and count, "the real leaves are long-form encoded"
+    return der[2 : 2 + count], der[2 + count :]
+
+
+def indefinite(der):
+    return b"\x30\x80" + outer_header(der)[1] + b"\x00\x00"
+
+
+def zero_padded_length(der):
+    octets, content = outer_header(der)
+    return b"\x30" + bytes([0x80 | (len(octets) + 1), 0]) + octets + content
+
+
+MALFORMED_LEAVES = {
+    "not-der": lambda der: b"synthetic-der-leaf-of-the-evidence-connection",
+    "pem": lambda der: ssl.DER_cert_to_PEM_cert(der).encode("ascii"),
+    "truncated": lambda der: der[:-1],
+    "trailing-byte": lambda der: der + b"\x00",
+    "indefinite-length": indefinite,
+    "indefinite-length-alone": lambda der: b"\x30\x80",
+    "zero-padded-length": zero_padded_length,
+    "long-form-short-length": lambda der: skeleton(
+        spki=tlv(SEQUENCE, b"\x30\x81" + bytes([len(ALGORITHM)]) + ALGORITHM + KEY)
+    ),
+    "length-past-the-end": lambda der: b"\x30\x85\x01\x00\x00\x00\x00\x02\x01\x00",
+    "missing-length": lambda der: b"\x30",
+    "missing-length-octets": lambda der: b"\x30\x82\x01",
+    "wrong-outer-tag": lambda der: b"\x31" + der[1:],
+    "high-tag-number": lambda der: b"\x3f\x01" + der[1:],
+    "tbs-not-a-sequence": lambda der: tlv(SEQUENCE, tlv(INTEGER, b"\x00")),
+    "tbs-is-a-set": lambda der: skeleton(tbs_tag=0x31),
+    "serial-not-an-integer": lambda der: skeleton(serial=tlv(0x05, b"")),
+    "no-serial-after-version": lambda der: skeleton(
+        version=tlv(0xA0, tlv(INTEGER, b"\x02")), serial=tlv(SEQUENCE, b"")
+    ),
+    "name-not-a-sequence": lambda der: skeleton(names=tlv(0x05, b"") + tlv(SEQUENCE, b"") * 3),
+    "no-spki": lambda der: skeleton(spki=b""),
+    "spki-not-a-sequence": lambda der: skeleton(spki=tlv(0x31, SPKI[2:])),
+    "spki-extra-element": lambda der: skeleton(
+        spki=tlv(SEQUENCE, SPKI[2:] + tlv(INTEGER, b"\x00"))
+    ),
+    "spki-algorithm-not-a-sequence": lambda der: skeleton(
+        spki=tlv(SEQUENCE, tlv(INTEGER, b"\x00") + KEY)
+    ),
+    "spki-key-not-a-bit-string": lambda der: skeleton(
+        spki=tlv(SEQUENCE, tlv(SEQUENCE, ALGORITHM) + tlv(INTEGER, b"\x00"))
+    ),
+    "spki-length-past-the-tbs": lambda der: tlv(
+        SEQUENCE,
+        tlv(SEQUENCE, tlv(INTEGER, b"\x01") + tlv(SEQUENCE, b"") * 4 + b"\x30\x05") + SIGNATURE,
+    ),
+    "no-signature-algorithm": lambda der: skeleton(signature=b""),
+    "signature-algorithm-not-a-sequence": lambda der: skeleton(
+        signature=tlv(INTEGER, b"\x00") + tlv(BIT_STRING, b"\x00")
+    ),
+    "no-signature": lambda der: skeleton(signature=tlv(SEQUENCE, b"")),
+    "signature-not-a-bit-string": lambda der: skeleton(
+        signature=tlv(SEQUENCE, b"") + tlv(INTEGER, b"\x00")
+    ),
+    "signature-trailer": lambda der: skeleton(signature=SIGNATURE + tlv(INTEGER, b"\x00")),
+    "inner-length-past-the-end": lambda der: tlv(SEQUENCE, b"\x30\x7f" + b"\x00" * 4),
+    "deep-nesting": lambda der: nested(5000),
+}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+@pytest.mark.parametrize("case", MALFORMED_LEAVES)
+def test_a_stored_leaf_that_is_not_a_der_certificate_is_rejected(tmp_path, leaf, case):
+    inputs = tmp_path / "inputs"
+    write_audit_inputs(inputs, leaf)
+    malformed = MALFORMED_LEAVES[case](leaf.der)
+    (inputs / "tls_leaf.der").write_bytes(malformed)
+    write_capture_manifest(inputs)
+
+    with pytest.raises(AuditError, match=NOT_A_CERTIFICATE):
+        audit.verify_audit_inputs(**accept_paths(inputs), now=NOW)
+    with pytest.raises(AuditError, match=NOT_A_CERTIFICATE):
+        audit.leaf_spki(malformed)
 
 
 def test_guard_accepts_exact_snp_v2_shape_and_aware_future_expiry():
@@ -933,7 +1382,7 @@ def pinned_verifier_report(reference_measurement):
         "PASS key-possession spki-pin+ecdsa-p256-over-quote-report-data",
         TLS_KEY_CUSTODY_PASS,
         "VERDICT PASS",
-        "keyset_digest sha256:" + "cd" * 32,
+        "keyset_digest " + KEYSET_DIGEST,
     ]
     return "\n".join(lines) + "\n"
 
@@ -948,10 +1397,60 @@ def test_pinned_verifier_report_shapes_cover_every_required_check(reference_meas
     assert check_absent(report) == set(REQUIRED_CHECKS)
 
 
+IMAGE = "ghcr.io/kubetee-ai/litellm-database:"
+DIGEST = "@sha256:" + "0" * 63 + "1"
+
+
+def release_pass(image_ref):
+    return (
+        f"PASS reference-measurement signed release entry {image_ref} "
+        "launch_measurement+host_data+report_version"
+    )
+
+
+@pytest.mark.parametrize(
+    "image_ref",
+    [IMAGE + "1.110.2-kubetee.6" + DIGEST, IMAGE + "A_z.0+9-" + "@sha256:" + "ab" * 32],
+    ids=["release-tag", "every-tag-character"],
+)
+def test_release_entry_pass_accepts_the_pinned_verifier_image_ref_grammar(image_ref):
+    # registry.rs is_release_image_ref at the pin: the LiteLLM repository, a
+    # nonempty [A-Za-z0-9._+-] tag and a 64-lowercase-hex sha256 digest.
+    assert check_absent(pinned_verifier_report(release_pass(image_ref))) == set(REQUIRED_CHECKS)
+
+
+BROKEN_REFERENCE_MEASUREMENT = {
+    "free-text": "PASS reference-measurement synthetic reason",
+    "current-tuple-suffix": CURRENT_TUPLE_PASS + " synthetic",
+    "current-tuple-trailing-space": CURRENT_TUPLE_PASS + " ",
+    "other-repository": release_pass("ghcr.io/kubetee-ai/synthetic:tag" + DIGEST),
+    "empty-tag": release_pass(IMAGE + DIGEST),
+    "tag-with-slash": release_pass(IMAGE + "a/b" + DIGEST),
+    "tag-with-colon": release_pass(IMAGE + "a:b" + DIGEST),
+    "tag-with-at": release_pass(IMAGE + "a@b" + DIGEST),
+    "uppercase-digest": release_pass(IMAGE + "tag@sha256:" + "AB" * 32),
+    "short-digest": release_pass(IMAGE + "tag@sha256:" + "0" * 63),
+    "long-digest": release_pass(IMAGE + "tag@sha256:" + "0" * 65),
+    "sha512-digest": release_pass(IMAGE + "tag@sha512:" + "0" * 128),
+    "no-digest": release_pass(IMAGE + "tag"),
+    "no-tuple-suffix": "PASS reference-measurement signed release entry " + IMAGE + "tag" + DIGEST,
+    "double-space": RELEASE_ENTRY_PASS.replace(" entry ", " entry  "),
+}
+
+
+@pytest.mark.parametrize("case", BROKEN_REFERENCE_MEASUREMENT)
+def test_reference_measurement_pass_requires_an_exact_pinned_verifier_shape(case):
+    broken = pinned_verifier_report(BROKEN_REFERENCE_MEASUREMENT[case])
+    with pytest.raises(
+        AuditError, match="^reference-measurement has an invalid pinned-verifier PASS shape$"
+    ):
+        check_absent(broken)
+
+
 @pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
-def test_report_admitted_by_a_signed_release_entry_is_accepted_and_bound(tmp_path):
+def test_report_admitted_by_a_signed_release_entry_is_accepted_and_bound(tmp_path, leaf):
     inputs = tmp_path / "inputs"
-    write_audit_inputs(inputs)
+    write_audit_inputs(inputs, leaf)
     report = pinned_verifier_report(RELEASE_ENTRY_PASS)
     (inputs / "verdict.txt").write_text(report, encoding="utf-8")
     state = tmp_path / "state.json"
@@ -1190,10 +1689,9 @@ def test_verdict_rejects_duplicate_pass_missing_verdict_and_unknown_statuses():
 audit = sys.modules["attestation_audit"]
 
 
-def write_audit_inputs(root, *, nonce=FRESH, registry_version=7, present_ear=False):
+def write_audit_inputs(root, leaf, *, nonce=FRESH, registry_version=7, present_ear=False):
     root.mkdir(exist_ok=True)
-    evidence = make_evidence()
-    evidence["nonce"] = nonce
+    evidence = bound_evidence(leaf, nonce=nonce)
     if present_ear:
         evidence["appraisal"] = {"ear_token": "synthetic-token-not-verified-by-python"}
     documents = {
@@ -1208,7 +1706,7 @@ def write_audit_inputs(root, *, nonce=FRESH, registry_version=7, present_ear=Fal
     }
     for name, document in documents.items():
         (root / name).write_text(json.dumps(document), encoding="utf-8")
-    (root / "tls_leaf.der").write_bytes(SYNTHETIC_LEAF)
+    (root / "tls_leaf.der").write_bytes(leaf.der)
     write_capture_manifest(root)
     report = present_ear_report() if present_ear else healthy_report()
     (root / "verdict.txt").write_text(report, encoding="utf-8")
@@ -1285,7 +1783,7 @@ def _controlled_accept_worker(
 
 
 @pytest.mark.skipif(os.name != "posix", reason="descriptor locking requires POSIX")
-def test_concurrent_process_accept_preserves_revision_12_and_committed_history(tmp_path):
+def test_concurrent_process_accept_preserves_revision_12_and_committed_history(tmp_path, leaf):
     private = tmp_path / "private"
     private.mkdir(mode=0o700)
     state = private / "state.json"
@@ -1294,8 +1792,8 @@ def test_concurrent_process_accept_preserves_revision_12_and_committed_history(t
     nonce_12 = f"{12:064x}"
     inputs_11 = tmp_path / "inputs-11"
     inputs_12 = tmp_path / "inputs-12"
-    write_audit_inputs(inputs_11, nonce=nonce_11, registry_version=11)
-    write_audit_inputs(inputs_12, nonce=nonce_12, registry_version=12)
+    write_audit_inputs(inputs_11, leaf, nonce=nonce_11, registry_version=11)
+    write_audit_inputs(inputs_12, leaf, nonce=nonce_12, registry_version=12)
 
     methods = multiprocessing.get_all_start_methods()
     context = multiprocessing.get_context("fork" if "fork" in methods else "spawn")
@@ -1367,13 +1865,13 @@ def test_concurrent_process_accept_preserves_revision_12_and_committed_history(t
 
 @pytest.mark.skipif(os.name != "posix", reason="descriptor locking requires POSIX")
 @pytest.mark.parametrize("unsafe_kind", ["symlink", "fifo", "group-readable"])
-def test_accept_rejects_unsafe_preexisting_lock_artifact(tmp_path, unsafe_kind):
+def test_accept_rejects_unsafe_preexisting_lock_artifact(tmp_path, unsafe_kind, leaf):
     private = tmp_path / unsafe_kind
     private.mkdir(mode=0o700)
     state = private / "state.json"
     audit.init_state(state, {"version": 10})
     inputs = tmp_path / f"inputs-{unsafe_kind}"
-    write_audit_inputs(inputs, registry_version=12)
+    write_audit_inputs(inputs, leaf, registry_version=12)
     lock = Path(f"{state}.lock")
     if unsafe_kind == "symlink":
         target = private / "unrelated-private-file"
@@ -1398,7 +1896,7 @@ def test_accept_rejects_unsafe_preexisting_lock_artifact(tmp_path, unsafe_kind):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="descriptor locking requires POSIX")
-def test_preexisting_lock_is_honored_and_reusable(tmp_path):
+def test_preexisting_lock_is_honored_and_reusable(tmp_path, leaf):
     import fcntl
 
     private = tmp_path / "private"
@@ -1406,7 +1904,7 @@ def test_preexisting_lock_is_honored_and_reusable(tmp_path):
     state = private / "state.json"
     audit.init_state(state, {"version": 10})
     inputs = tmp_path / "inputs"
-    write_audit_inputs(inputs, registry_version=12)
+    write_audit_inputs(inputs, leaf, registry_version=12)
     lock = Path(f"{state}.lock")
     descriptor = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1448,7 +1946,7 @@ def test_preexisting_lock_is_honored_and_reusable(tmp_path):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="descriptor locking requires POSIX")
-def test_validation_failure_preserves_state_and_releases_lock_for_later_accept(tmp_path):
+def test_validation_failure_preserves_state_and_releases_lock_for_later_accept(tmp_path, leaf):
     import fcntl
 
     private = tmp_path / "private"
@@ -1456,10 +1954,10 @@ def test_validation_failure_preserves_state_and_releases_lock_for_later_accept(t
     state = private / "state.json"
     audit.init_state(state, {"version": 10})
     initial = tmp_path / "initial"
-    write_audit_inputs(initial, nonce=f"{10:064x}", registry_version=10)
+    write_audit_inputs(initial, leaf, nonce=f"{10:064x}", registry_version=10)
     initial_accepted = audit.accept_audit(state, **accept_paths(initial), now=NOW)
     invalid = tmp_path / "invalid"
-    write_audit_inputs(invalid, nonce=f"{11:064x}", registry_version=11)
+    write_audit_inputs(invalid, leaf, nonce=f"{11:064x}", registry_version=11)
     (invalid / "verdict.txt").write_text(
         healthy_report().replace("VERDICT PASS", "VERDICT FAIL"), encoding="utf-8"
     )
@@ -1479,7 +1977,7 @@ def test_validation_failure_preserves_state_and_releases_lock_for_later_accept(t
         os.close(descriptor)
 
     legitimate = tmp_path / "legitimate"
-    write_audit_inputs(legitimate, nonce=f"{12:064x}", registry_version=12)
+    write_audit_inputs(legitimate, leaf, nonce=f"{12:064x}", registry_version=12)
     accepted = audit.accept_audit(state, **accept_paths(legitimate), now=NOW)
     reloaded = audit.load_state(state)
     assert reloaded == accepted
@@ -1494,9 +1992,9 @@ def test_validation_failure_preserves_state_and_releases_lock_for_later_accept(t
 
 
 @pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
-def test_state_bootstrap_accept_and_reload_replay(tmp_path):
+def test_state_bootstrap_accept_and_reload_replay(tmp_path, leaf):
     inputs = tmp_path / "inputs"
-    write_audit_inputs(inputs)
+    write_audit_inputs(inputs, leaf)
     state = tmp_path / "state.json"
     initialized = audit.init_state(state, {"version": 5})
     assert initialized["accepted"] == []
@@ -1516,17 +2014,17 @@ def test_state_bootstrap_accept_and_reload_replay(tmp_path):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
-def test_accept_requires_prior_operator_bootstrap(tmp_path):
+def test_accept_requires_prior_operator_bootstrap(tmp_path, leaf):
     inputs = tmp_path / "inputs"
-    write_audit_inputs(inputs)
+    write_audit_inputs(inputs, leaf)
     with pytest.raises(AuditError, match="prior"):
         audit.accept_audit(tmp_path / "missing-state.json", **accept_paths(inputs), now=NOW)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
-def test_failed_report_never_changes_state(tmp_path):
+def test_failed_report_never_changes_state(tmp_path, leaf):
     inputs = tmp_path / "inputs"
-    write_audit_inputs(inputs)
+    write_audit_inputs(inputs, leaf)
     state = tmp_path / "state.json"
     audit.init_state(state, {"version": 0})
     before = state.read_bytes()
@@ -1551,9 +2049,9 @@ def test_failed_report_never_changes_state(tmp_path):
         ),
     ],
 )
-def test_report_without_tls_key_custody_pass_never_changes_state(tmp_path, custody, error):
+def test_report_without_tls_key_custody_pass_never_changes_state(tmp_path, custody, error, leaf):
     inputs = tmp_path / "inputs"
-    write_audit_inputs(inputs)
+    write_audit_inputs(inputs, leaf)
     state = tmp_path / "state.json"
     audit.init_state(state, {"version": 0})
     before = state.read_bytes()
@@ -1566,11 +2064,11 @@ def test_report_without_tls_key_custody_pass_never_changes_state(tmp_path, custo
 
 
 @pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
-def test_bound_input_check_compares_envelope_nonce_with_the_callers_request(tmp_path):
+def test_bound_input_check_compares_envelope_nonce_with_the_callers_request(tmp_path, leaf):
     # The verifier takes no caller nonce: it binds the envelope's own nonce into
     # report_data. Only this comparison ties that nonce to the caller's request.
     inputs = tmp_path / "inputs"
-    documents = write_audit_inputs(inputs)
+    documents = write_audit_inputs(inputs, leaf)
     state = tmp_path / "state.json"
     audit.init_state(state, {"version": 0})
     before = state.read_bytes()
@@ -1585,9 +2083,9 @@ def test_bound_input_check_compares_envelope_nonce_with_the_callers_request(tmp_
 
 
 @pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
-def test_state_downgrade_and_missing_or_invalid_registry_versions_reject(tmp_path):
+def test_state_downgrade_and_missing_or_invalid_registry_versions_reject(tmp_path, leaf):
     inputs = tmp_path / "inputs"
-    documents = write_audit_inputs(inputs, registry_version=7)
+    documents = write_audit_inputs(inputs, leaf, registry_version=7)
     state = tmp_path / "state.json"
     audit.init_state(state, {"version": 8})
     before = state.read_bytes()
@@ -1608,13 +2106,13 @@ def test_state_downgrade_and_missing_or_invalid_registry_versions_reject(tmp_pat
 
 
 @pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
-def test_nonce_cap_rotates_history_without_lowering_registry_floor(tmp_path):
+def test_nonce_cap_rotates_history_without_lowering_registry_floor(tmp_path, leaf):
     state = tmp_path / "state.json"
     audit.init_state(state, {"version": 0})
     for index, version in enumerate((1, 7, 7), 1):
         inputs = tmp_path / f"inputs-{index}"
         nonce = f"{index:064x}"
-        write_audit_inputs(inputs, nonce=nonce, registry_version=version)
+        write_audit_inputs(inputs, leaf, nonce=nonce, registry_version=version)
         accepted = audit.accept_audit(
             state,
             **accept_paths(inputs),
@@ -1624,7 +2122,7 @@ def test_nonce_cap_rotates_history_without_lowering_registry_floor(tmp_path):
     assert [entry["nonce"] for entry in accepted["accepted"]] == [f"{2:064x}", f"{3:064x}"]
     assert accepted["max_registry_version"] == 7
     inputs = tmp_path / "downgrade-after-rotation"
-    write_audit_inputs(inputs, nonce=f"{4:064x}", registry_version=6)
+    write_audit_inputs(inputs, leaf, nonce=f"{4:064x}", registry_version=6)
     with pytest.raises(AuditError, match="below"):
         audit.accept_audit(
             state,
@@ -1635,9 +2133,9 @@ def test_nonce_cap_rotates_history_without_lowering_registry_floor(tmp_path):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
-def test_present_ear_accept_binds_guard_and_pins_to_persisted_report(tmp_path):
+def test_present_ear_accept_binds_guard_and_pins_to_persisted_report(tmp_path, leaf):
     inputs = tmp_path / "inputs"
-    write_audit_inputs(inputs, present_ear=True)
+    write_audit_inputs(inputs, leaf, present_ear=True)
     state = tmp_path / "state.json"
     audit.init_state(state, {"version": 0})
     accepted = audit.accept_audit(
@@ -1651,11 +2149,11 @@ def test_present_ear_accept_binds_guard_and_pins_to_persisted_report(tmp_path):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
-def test_partial_state_write_preserves_previous_bytes_and_removes_temp(tmp_path):
+def test_partial_state_write_preserves_previous_bytes_and_removes_temp(tmp_path, leaf):
     first = tmp_path / "first"
     second = tmp_path / "second"
-    write_audit_inputs(first)
-    write_audit_inputs(second, nonce=PREVIOUS)
+    write_audit_inputs(first, leaf)
+    write_audit_inputs(second, leaf, nonce=PREVIOUS)
     state = tmp_path / "state.json"
     audit.init_state(state, {"version": 0})
     audit.accept_audit(state, **accept_paths(first), now=NOW)
@@ -1710,7 +2208,7 @@ def test_malformed_state_schema_and_types_reject(tmp_path, change):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
-def test_duplicate_state_keys_malformed_timestamp_and_permissions_reject(tmp_path):
+def test_duplicate_state_keys_malformed_timestamp_and_permissions_reject(tmp_path, leaf):
     state = tmp_path / "state.json"
     audit.init_state(state, {"version": 3})
     duplicate = state.read_text().replace('"accepted": []', '"accepted": [], "accepted": []')
@@ -1719,7 +2217,7 @@ def test_duplicate_state_keys_malformed_timestamp_and_permissions_reject(tmp_pat
         audit.load_state(state)
 
     inputs = tmp_path / "inputs"
-    write_audit_inputs(inputs)
+    write_audit_inputs(inputs, leaf)
     state.unlink()
     audit.init_state(state, {"version": 0})
     audit.accept_audit(state, **accept_paths(inputs), now=NOW)
@@ -1734,13 +2232,67 @@ def test_duplicate_state_keys_malformed_timestamp_and_permissions_reject(tmp_pat
 
 
 def test_verdict_requires_exactly_one_keyset_digest_line():
-    digest = "keyset_digest sha256:" + "cd" * 32
+    digest = "keyset_digest " + KEYSET_DIGEST
     for broken in (
         healthy_report().replace(digest + "\n", ""),
         healthy_report() + digest + "\n",
     ):
         with pytest.raises(AuditError, match="keyset_digest"):
             check_absent(broken)
+
+
+def rewrite_evidence(root, change):
+    """Edit the evidence, then rewrite the manifest as collect would have."""
+
+    evidence = json.loads((root / "evidence.json").read_text(encoding="utf-8"))
+    change(evidence)
+    (root / "evidence.json").write_text(json.dumps(evidence), encoding="utf-8")
+    write_capture_manifest(root)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+def test_report_keyset_digest_must_be_the_evidence_keyset_digest(tmp_path, leaf):
+    # lib.rs prints bindings.keyset_digest only after recomputing it from that
+    # evidence's keyset, so a report run on evidence with another keyset (for
+    # example another replica) carries another digest.
+    inputs = tmp_path / "inputs"
+    write_audit_inputs(inputs, leaf)
+    other = healthy_report().replace(KEYSET_DIGEST, "sha256:" + "ef" * 32)
+    (inputs / "verdict.txt").write_text(other, encoding="utf-8")
+    state = tmp_path / "state.json"
+    audit.init_state(state, {"version": 0})
+    before = state.read_bytes()
+
+    error = "^verifier report keyset_digest is not the evidence bindings.keyset_digest$"
+    with pytest.raises(AuditError, match=error):
+        audit.verify_audit_inputs(**accept_paths(inputs), now=NOW)
+    with pytest.raises(AuditError, match=error):
+        audit.accept_audit(state, **accept_paths(inputs), now=NOW)
+    assert state.read_bytes() == before
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+@pytest.mark.parametrize(
+    "digest",
+    [None, 7, "", "cd" * 32, "sha256:" + "CD" * 32, "sha256:" + "cd" * 31, KEYSET_DIGEST + " "],
+    ids=["missing", "number", "empty", "unprefixed", "uppercase", "short", "trailing-space"],
+)
+def test_evidence_keyset_digest_must_be_canonical(tmp_path, digest, leaf):
+    inputs = tmp_path / "inputs"
+    write_audit_inputs(inputs, leaf)
+
+    def change(evidence):
+        if digest is None:
+            del evidence["bindings"]["keyset_digest"]
+        else:
+            evidence["bindings"]["keyset_digest"] = digest
+
+    rewrite_evidence(inputs, change)
+    with pytest.raises(
+        AuditError,
+        match="^evidence bindings.keyset_digest must be sha256: and 64 lowercase hex digits$",
+    ):
+        audit.verify_audit_inputs(**accept_paths(inputs), now=NOW)
 
 
 def test_acceptance_helpers_require_no_credentials_or_wall_clock_for_tests():
@@ -1966,3 +2518,49 @@ def test_instructions_bind_the_collected_leaf_in_verdict_and_accept():
     for words in (runbook_words, skill_words):
         assert "the exact size and SHA-256 that `collect` recorded" in words
         assert "`tls_leaf_sha256`" in words
+        assert STORED_LEAF_SENTENCE in words
+        assert LEAF_KEY_SENTENCE in words
+        assert SAME_LEAF_SENTENCE in words
+        for overclaim in (
+            "the leaf the verifier checked is the one from the evidence connection",
+            "a leaf from any other handshake is rejected",
+            "is the same `tls_leaf.der` the verifier read",
+        ):
+            assert overclaim not in words
+    assert "A leaf that is not a DER X.509 certificate is rejected." in runbook_words
+
+
+STORED_LEAF_SENTENCE = (
+    "so the stored leaf is the one `collect` captured on the evidence connection."
+)
+LEAF_KEY_SENTENCE = (
+    "`verdict` and `accept` also require that leaf's public key to be the quote-bound key in "
+    "the evidence: the SHA-256 of its SubjectPublicKeyInfo must equal both the SHA-256 of the "
+    "key in the evidence's report-data statement (`pkix_pubkey_b64url`, which the verifier "
+    "checks against the quote) and the keyset's `spki_sha256` for `llm.kubetee.ai`."
+)
+SAME_LEAF_SENTENCE = (
+    "The helper cannot see which leaf the verifier read, so give the verifier that same "
+    "`$RUN/tls_leaf.der`"
+)
+
+
+def test_instructions_state_the_exact_report_shapes_the_helper_requires():
+    package = SCRIPT_DIR.parent
+    runbook = " ".join((package / "references" / "verification-runbook.md").read_text().split())
+    skill = " ".join((package / "SKILL.md").read_text().split())
+    assert "does not restrict which shape it has" not in runbook
+    assert (
+        "The helper requires one of these two exact lines, with an `<image_ref>` in the "
+        "verifier's own grammar (`ghcr.io/kubetee-ai/litellm-database:<tag>@sha256:<64 "
+        "lowercase hex>`), but does not check which release it names" in runbook
+    )
+    assert (
+        "The helper requires one of the two exact PASS shapes but does not check which "
+        "release `<image_ref>` names" in skill
+    )
+    assert "may additionally emit exact `PASS registry-signature ed25519` and one" not in runbook
+    assert (
+        "the helper requires exactly one, equal to the evidence's `bindings.keyset_digest`, so "
+        "a report produced from evidence with a different keyset is rejected" in runbook
+    )

@@ -11,6 +11,8 @@ permissions:
 
 env:
   PYTHONDONTWRITEBYTECODE: "1"
+  # Certificate-backed tests fail, rather than skip, without the openssl CLI.
+  KUBETEE_SKILLS_REQUIRE_OPENSSL: "1"
 
 jobs:
   test:

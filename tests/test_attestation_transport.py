@@ -1,29 +1,30 @@
 """Real-socket tests for the attestation helper's bounded HTTPS transport.
 
 Every peer is a loopback TLS 1.3 server or a socket.socketpair() end driven by
-a thread in this process. The throwaway CA and leaves are generated with the
-openssl CLI at test time and trusted only by the test's own TLS context. The
-fixed public names resolve only to loopback, so nothing leaves the host.
+a thread in this process. The throwaway CA and leaves (the tls_material
+fixture in conftest.py) are generated with the openssl CLI at test time and
+trusted only by the test's own TLS context. The fixed public names resolve
+only to loopback, so nothing leaves the host.
 """
 
 from __future__ import annotations
 
 import json
 import os
-import shutil
 import socket
 import ssl
 import subprocess
 import sys
 import threading
 import time
-import tracemalloc
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import synthetic_tls
+import yaml
 
 SCRIPT_DIR = (
     Path(__file__).resolve().parents[1] / "skills" / "kubetee-attestation-verification" / "scripts"
@@ -31,6 +32,8 @@ SCRIPT_DIR = (
 sys.path.insert(0, str(SCRIPT_DIR))
 
 import attestation_audit as audit
+
+ROOT = Path(__file__).resolve().parents[1]
 
 FRESH = "a1" * 32
 EVIDENCE_TARGET = f"/v1/attestation?nonce={FRESH}"
@@ -43,103 +46,6 @@ DEADLINE_SECONDS = 0.25
 LATE_SECONDS = DEADLINE_SECONDS + 0.5
 TRICKLE = [(0.1, b"x")] * 15
 TRICKLE_SECONDS = 1.5
-
-CA_CONFIG = """\
-[req]
-distinguished_name = dn
-prompt = no
-[dn]
-CN = {name}
-[ca]
-basicConstraints = critical,CA:TRUE
-keyUsage = critical,keyCertSign,cRLSign
-subjectKeyIdentifier = hash
-"""
-
-LEAF_CONFIG = """\
-[req]
-distinguished_name = dn
-prompt = no
-[dn]
-CN = {name}
-[leaf]
-basicConstraints = critical,CA:FALSE
-keyUsage = critical,digitalSignature
-extendedKeyUsage = serverAuth
-subjectAltName = DNS:llm.kubetee.ai,DNS:kubetee.ai
-subjectKeyIdentifier = hash
-authorityKeyIdentifier = keyid
-"""
-
-
-@dataclass(frozen=True)
-class Identity:
-    certificate: Path
-    key: Path
-    der: bytes
-
-
-@dataclass(frozen=True)
-class TLSMaterial:
-    ca: Path
-    replica_a: Identity
-    replica_b: Identity
-    untrusted: Identity
-
-
-def _openssl(directory: Path, *arguments: str) -> None:
-    subprocess.run(
-        ["openssl", *arguments], cwd=directory, check=True, capture_output=True, timeout=60
-    )
-
-
-def _certificate_authority(directory: Path, name: str) -> None:
-    (directory / f"{name}.cnf").write_text(CA_CONFIG.format(name=f"synthetic test {name}"))
-    _openssl(
-        directory, "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", f"{name}.key"
-    )
-    _openssl(
-        directory,
-        *("req", "-new", "-x509", "-sha256", "-days", "2", "-key", f"{name}.key"),
-        *("-out", f"{name}.pem", "-config", f"{name}.cnf", "-extensions", "ca"),
-    )
-
-
-def _leaf(directory: Path, name: str, authority: str, serial: int) -> Identity:
-    (directory / f"{name}.cnf").write_text(LEAF_CONFIG.format(name=f"synthetic {name}"))
-    _openssl(
-        directory, "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", f"{name}.key"
-    )
-    _openssl(
-        directory,
-        *("req", "-new", "-sha256", "-key", f"{name}.key", "-out", f"{name}.csr"),
-        *("-config", f"{name}.cnf"),
-    )
-    _openssl(
-        directory,
-        *("x509", "-req", "-sha256", "-days", "2", "-in", f"{name}.csr"),
-        *("-CA", f"{authority}.pem", "-CAkey", f"{authority}.key", "-set_serial", str(serial)),
-        *("-out", f"{name}.pem", "-extfile", f"{name}.cnf", "-extensions", "leaf"),
-    )
-    pem = (directory / f"{name}.pem").read_text()
-    return Identity(
-        directory / f"{name}.pem", directory / f"{name}.key", ssl.PEM_cert_to_DER_cert(pem)
-    )
-
-
-@pytest.fixture(scope="session")
-def tls_material(tmp_path_factory):
-    if shutil.which("openssl") is None:
-        pytest.skip("the openssl CLI generates the throwaway loopback certificates")
-    directory = tmp_path_factory.mktemp("synthetic-tls")
-    _certificate_authority(directory, "ca")
-    _certificate_authority(directory, "other-ca")
-    return TLSMaterial(
-        ca=directory / "ca.pem",
-        replica_a=_leaf(directory, "replica-a", "ca", 2),
-        replica_b=_leaf(directory, "replica-b", "ca", 3),
-        untrusted=_leaf(directory, "untrusted", "other-ca", 4),
-    )
 
 
 @dataclass
@@ -190,7 +96,7 @@ def expected_request(target: str, host: str) -> bytes:
 class LoopbackTLSServer:
     """Serve sequential loopback TLS 1.3 connections; replica i % n answers connection i."""
 
-    identities: list[Identity]
+    identities: list[synthetic_tls.Identity]
     route: Callable[[bytes, int], Reply]
     requests: list[bytes] = field(default_factory=list)
     accepted: int = 0
@@ -262,6 +168,51 @@ class LoopbackTLSServer:
                 tls.shutdown(socket.SHUT_RDWR)
             else:
                 self.stop.wait(5)
+
+
+# --- CI fails, rather than skips, when the openssl CLI is missing ------------
+
+# One certificate-backed test, run in a child pytest whose PATH has no openssl.
+OPENSSL_BACKED = (
+    "tests/test_attestation_transport.py::test_reference_fetch_sends_one_exact_credential_free_get"
+)
+
+
+@pytest.mark.parametrize(
+    ("required", "summary", "status"),
+    [(True, "1 error", 1), (False, "1 skipped", 0)],
+    ids=["required-by-ci", "local-run"],
+)
+def test_missing_openssl_cli_fails_when_required_and_skips_otherwise(
+    tmp_path, required, summary, status
+):
+    no_openssl = tmp_path / "path-without-openssl"
+    no_openssl.mkdir()
+    env = {
+        name: value for name, value in os.environ.items() if name != synthetic_tls.REQUIRE_OPENSSL
+    }
+    env.update(PATH=str(no_openssl), PYTHONDONTWRITEBYTECODE="1")
+    if required:
+        env[synthetic_tls.REQUIRE_OPENSSL] = "1"
+    child = subprocess.run(
+        [sys.executable, "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+        + [f"--basetemp={tmp_path / 'child'}", OPENSSL_BACKED],
+        check=False,
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert child.returncode == status, child.stdout[-2000:]
+    assert summary in child.stdout.splitlines()[-1]
+    assert (synthetic_tls.REQUIRE_OPENSSL in child.stdout) is required
+
+
+def test_ci_requires_the_openssl_cli_in_every_job():
+    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text("utf-8"))
+    assert workflow["env"].get(synthetic_tls.REQUIRE_OPENSSL) == "1"
 
 
 @pytest.fixture
@@ -365,23 +316,62 @@ def test_stalled_name_resolution_counts_against_the_shared_deadline(
 
 # --- Bounded body: no Transfer-Encoding, exact Content-Length, clean close ---
 
+# The header limit plus one receive: far below the 8 MiB flood that a reader
+# honoring a "-1" chunk size would pull off the socket.
+CLIENT_TLS_BYTE_BOUND = 128 * 1024
+
+
+@pytest.fixture
+def client_tls_bytes(monkeypatch):
+    """Count the decrypted bytes the CLIENT pulls off its TLS socket.
+
+    recv and recv_into are both wrapped (a buffered http.client reader uses
+    recv_into); the loopback server's own reads are not counted. Unlike a
+    tracemalloc peak, which counts every thread and the TLS context build,
+    this measures only what the helper read, so it is the same on every OS.
+    The count fails as soon as it passes the bound, so a reader that drains
+    the flood stops at the bound instead of reading all of it.
+    """
+
+    received = [0]
+    real_recv = ssl.SSLSocket.recv
+    real_recv_into = ssl.SSLSocket.recv_into
+
+    def count(sock, size):
+        if not sock.server_side:
+            received[0] += size
+            assert received[0] <= CLIENT_TLS_BYTE_BOUND, (
+                f"the client pulled {received[0]} bytes off its TLS socket"
+            )
+
+    def recv(sock, *args, **kwargs):
+        data = real_recv(sock, *args, **kwargs)
+        count(sock, len(data))
+        return data
+
+    def recv_into(sock, buffer, *args, **kwargs):
+        size = real_recv_into(sock, buffer, *args, **kwargs)
+        count(sock, size)
+        return size
+
+    monkeypatch.setattr(ssl.SSLSocket, "recv", recv)
+    monkeypatch.setattr(ssl.SSLSocket, "recv_into", recv_into)
+    return received
+
 
 @pytest.mark.parametrize("entry", ENTRIES)
-def test_negative_chunk_size_cannot_bypass_the_body_cap(public_server, entry):
+def test_negative_chunk_size_cannot_bypass_the_body_cap(public_server, client_tls_bytes, entry):
     head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n-1\r\n"
     flood = b"z" * (8 * 1024 * 1024)
     public_server(fixed(Reply([(0.0, head), (0.0, flood)], close="ragged")))
 
-    tracemalloc.start()
-    try:
-        with pytest.raises(audit.AuditError, match="Transfer-Encoding") as caught:
-            fetch(entry, max_bytes=64)
-        _, peak = tracemalloc.get_traced_memory()
-    finally:
-        tracemalloc.stop()
+    with pytest.raises(audit.AuditError, match="Transfer-Encoding") as caught:
+        fetch(entry, max_bytes=64)
 
     assert "-1" not in str(caught.value)
-    assert peak < 1024 * 1024
+    # The counter saw the head, and the reader stopped there.
+    assert len(head) <= client_tls_bytes[0] <= CLIENT_TLS_BYTE_BOUND
+    assert CLIENT_TLS_BYTE_BOUND == audit.HEADER_MAX_BYTES + audit.RECEIVE_MAX_BYTES
 
 
 # A missing close_notify surfaces as the TLS layer's own EOF error type.
@@ -845,6 +835,143 @@ def test_reader_accepts_up_to_the_header_field_limit(peer, fields):
     assert read_over(peer(reply).client) == b"{}"
 
 
+class Segmented:
+    """A socketpair whose peer sends each segment only after the reader has
+    received every earlier byte, so the reader sees exactly these boundaries.
+
+    It also records the size of every receive the reader asks for.
+    """
+
+    def __init__(self, segments):
+        self.client, self.server = socket.socketpair()
+        self.sizes: list[int] = []
+        self.received = 0
+        self.progress = threading.Condition()
+        self.thread = threading.Thread(target=self._run, args=(segments,), daemon=True)
+        self.thread.start()
+
+    def _run(self, segments):
+        sent = 0
+        try:
+            for segment in segments:
+                with self.progress:
+                    released = self.progress.wait_for(
+                        lambda target=sent: self.received >= target, timeout=5
+                    )
+                if not released:
+                    return
+                self.server.sendall(segment)
+                sent += len(segment)
+            self.server.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass  # The reader may stop early; that is the behavior under test.
+
+    def settimeout(self, value):
+        self.client.settimeout(value)
+
+    def recv(self, size):
+        self.sizes.append(size)
+        data = self.client.recv(size)
+        with self.progress:
+            self.received += len(data)
+            self.progress.notify_all()
+        return data
+
+    def close(self):
+        self.client.close()  # a peer still sending fails at once
+        with self.progress:
+            self.received = 1 << 62  # and a peer still waiting moves on
+            self.progress.notify_all()
+        self.thread.join(5)
+        self.server.close()
+
+
+@pytest.fixture
+def segmented():
+    started = []
+
+    def start(segments):
+        started.append(Segmented(segments))
+        return started[-1]
+
+    yield start
+    for connection in started:
+        connection.close()
+
+
+def head_of(length: int) -> bytes:
+    """A status line and one field, exactly length bytes before the final CRLF CRLF."""
+
+    start = b"HTTP/1.1 200 OK\r\nX-Pad: "
+    return start + b"v" * (length - len(start))
+
+
+TERMINATOR_SPLITS = {
+    "one-segment": lambda head: [head + b"\r\n\r\n{}"],
+    "final-crlf-separate": lambda head: [head + b"\r\n", b"\r\n{}"],
+    "every-terminator-byte-separate": lambda head: [head, b"\r", b"\n", b"\r", b"\n{}"],
+}
+
+
+@pytest.mark.parametrize("max_bytes", [64, audit.PUBLIC_MAX_BYTES])
+@pytest.mark.parametrize("split", TERMINATOR_SPLITS)
+def test_header_limit_does_not_depend_on_where_the_terminator_is_split(segmented, split, max_bytes):
+    # Exactly at the limit is accepted and one byte over is rejected, however
+    # the final CRLF CRLF is segmented.
+    at_limit = segmented(TERMINATOR_SPLITS[split](head_of(audit.HEADER_MAX_BYTES)))
+    assert read_over(at_limit, max_bytes=max_bytes) == b"{}"
+
+    over = segmented(TERMINATOR_SPLITS[split](head_of(audit.HEADER_MAX_BYTES + 1)))
+    with pytest.raises(audit.AuditError) as caught:
+        read_over(over, max_bytes=max_bytes)
+    assert str(caught.value) == "public response header section exceeds the 65536-byte limit"
+
+
+def test_header_reader_stops_receiving_once_the_head_cannot_end_in_time(segmented):
+    # Four bytes past the limit with no CRLF CRLF, no terminator can begin in
+    # time, so the reader rejects without receiving the rest.
+    unfinished = head_of(audit.HEADER_MAX_BYTES + 1) + b"\r\n\r"
+    connection = segmented([unfinished, b"\n{}"])
+
+    with pytest.raises(audit.AuditError) as caught:
+        read_over(connection, max_bytes=audit.PUBLIC_MAX_BYTES)
+
+    assert str(caught.value) == "public response header section exceeds the 65536-byte limit"
+    assert connection.received == len(unfinished) == audit.HEADER_MAX_BYTES + 4
+
+
+FLOOD = b"z" * (256 * 1024)
+
+
+def test_reader_never_receives_more_than_max_bytes_plus_one_body_bytes(segmented):
+    # The head and a flood arrive together: even the receive that ends the
+    # header may not carry more body than the cap allows.
+    head = b"HTTP/1.1 200 OK\r\n\r\n"
+    connection = segmented([head + FLOOD])
+
+    with pytest.raises(audit.AuditError, match="^public response exceeds the 64-byte limit$"):
+        read_over(connection, max_bytes=64)
+
+    assert connection.received - len(head) == 64 + 1
+    assert max(connection.sizes) <= audit.RECEIVE_MAX_BYTES
+
+
+def test_reader_never_receives_past_the_declared_content_length(segmented):
+    head = b"HTTP/1.1 200 OK\r\nContent-Length: 64\r\n\r\n"
+    connection = segmented([head + b"b" * 64 + FLOOD])
+
+    assert read_over(connection, max_bytes=64) == b"b" * 64
+
+    assert connection.received - len(head) == 64
+    assert max(connection.sizes) <= audit.RECEIVE_MAX_BYTES
+
+
+@pytest.mark.parametrize("max_bytes", [0, -1, True, 1.5])
+def test_reader_requires_a_positive_integer_body_cap(peer, max_bytes):
+    with pytest.raises(audit.AuditError, match="^byte limit must be a positive integer$"):
+        read_over(peer(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").client, max_bytes=max_bytes)
+
+
 @pytest.mark.parametrize("part", ["header", "body"])
 def test_reader_bounds_every_receive_by_the_shared_deadline(peer, part):
     if part == "header":
@@ -938,48 +1065,49 @@ def test_reader_rejects_unbounded_truncated_or_ambiguous_framing(peer, reply, er
         read_over(peer(reply).client)
 
 
-@pytest.mark.parametrize(
-    "reply",
-    [
-        b"BOGUS-MARKER\r\n\r\n",
-        b"HTTP/1.1 20 MARKER\r\n\r\n",
-        b"HTTP/1.1 2000 MARKER\r\n\r\n",
-        b"HTTP/2 200 MARKER\r\n\r\n",
-        b"HTTP/1.1  200 MARKER\r\n\r\n",
-        b"HTTP/1.1 200 MARKER\x00\r\n\r\n",
-        b"HTTP/1.1 200 OK\r\nX-MARKER: a\r\n folded\r\n\r\n{}",
-        b"HTTP/1.1 200 OK\r\nMARKER-without-colon\r\n\r\n{}",
-        b"HTTP/1.1 200 OK\r\nX-MARKER : a\r\n\r\n{}",
-        b"HTTP/1.1 200 OK\r\nX-MARKER: a\nb\r\n\r\n{}",
-        b"HTTP/1.1 200 OK\r\nX-MARKER: \x00\r\n\r\n{}",
-        b"HTTP/1.1 200 OK\nX-MARKER: lf-only\n\n{}",
-        b"HTTP/1.1 200 OK\r\nX-MARKER: unterminated",
+STATUS_LINE = "public endpoint returned a malformed HTTP status line"
+FIELD = "public response contains a malformed header field"
+HEAD_EOF = "public endpoint closed the connection before the header ended"
+MALFORMED_HEADS = {
+    "not-http": (b"BOGUS-MARKER\r\n\r\n", STATUS_LINE),
+    "short-status": (b"HTTP/1.1 20 MARKER\r\n\r\n", STATUS_LINE),
+    "long-status": (b"HTTP/1.1 2000 MARKER\r\n\r\n", STATUS_LINE),
+    "http-2": (b"HTTP/2 200 MARKER\r\n\r\n", STATUS_LINE),
+    "double-space": (b"HTTP/1.1  200 MARKER\r\n\r\n", STATUS_LINE),
+    "nul-in-reason": (b"HTTP/1.1 200 MARKER\x00\r\n\r\n", STATUS_LINE),
+    "obs-fold": (b"HTTP/1.1 200 OK\r\nX-MARKER: a\r\n folded\r\n\r\n{}", FIELD),
+    "no-colon": (b"HTTP/1.1 200 OK\r\nMARKER-without-colon\r\n\r\n{}", FIELD),
+    "space-before-colon": (b"HTTP/1.1 200 OK\r\nX-MARKER : a\r\n\r\n{}", FIELD),
+    "bare-lf-in-value": (b"HTTP/1.1 200 OK\r\nX-MARKER: a\nb\r\n\r\n{}", FIELD),
+    # A bare LF is never a line end, so it cannot smuggle in a framing field
+    # or end the status line.
+    "bare-lf-hides-a-field": (
+        b"HTTP/1.1 200 OK\r\nX-Synthetic: a\nContent-Length: 2\r\n\r\n{}",
+        FIELD,
+    ),
+    "bare-lf-after-status": (b"HTTP/1.1 200 OK\nContent-Length: 2\r\n\r\n{}", STATUS_LINE),
+    "nul-in-value": (b"HTTP/1.1 200 OK\r\nX-MARKER: \x00\r\n\r\n{}", FIELD),
+    "lf-only-lines": (b"HTTP/1.1 200 OK\nX-MARKER: lf-only\n\n{}", HEAD_EOF),
+    "eof-in-header": (b"HTTP/1.1 200 OK\r\nX-MARKER: unterminated", HEAD_EOF),
+    "101-fields": (
         b"HTTP/1.1 200 OK\r\n" + b"".join(b"X-MARKER-%d: v\r\n" % i for i in range(101)) + b"\r\n",
+        "public response exceeds the 100-field header limit",
+    ),
+    "header-over-64-kib": (
         b"HTTP/1.1 200 OK\r\nX-MARKER: " + b"v" * (70 * 1024) + b"\r\n\r\n{}",
-    ],
-    ids=[
-        "not-http",
-        "short-status",
-        "long-status",
-        "http-2",
-        "double-space",
-        "nul-in-reason",
-        "obs-fold",
-        "no-colon",
-        "space-before-colon",
-        "bare-lf-in-value",
-        "nul-in-value",
-        "lf-only-lines",
-        "eof-in-header",
-        "101-fields",
-        "header-over-64-kib",
-    ],
-)
-def test_reader_rejects_malformed_heads_without_echoing_them(peer, reply):
+        "public response header section exceeds the 65536-byte limit",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", MALFORMED_HEADS)
+def test_reader_rejects_malformed_heads_without_echoing_them(peer, case):
+    reply, error = MALFORMED_HEADS[case]
     with pytest.raises(audit.AuditError) as caught:
         read_over(peer(reply).client)
-    assert "MARKER" not in str(caught.value)
-    assert "folded" not in str(caught.value)
+    assert str(caught.value) == error
+    for echoed in ("MARKER", "folded", "Synthetic"):
+        assert echoed not in str(caught.value)
 
 
 @pytest.mark.parametrize("status", [100, 101, 204, 301, 302, 304, 404, 500])
@@ -1009,25 +1137,41 @@ def test_stalled_tls_handshake_counts_against_the_shared_deadline(
     assert elapsed < LATE_SECONDS
 
 
+REFUSE_SECONDS = 0.08
+
+
 @pytest.mark.parametrize("entry", ENTRIES)
-def test_connect_attempts_to_every_address_share_one_deadline(monkeypatch, trust_test_ca, entry):
+def test_connect_attempts_to_every_address_share_one_deadline(monkeypatch, entry):
+    now = [0.0]
     attempts: list[float] = []
 
-    class StallingConnect(socket.socket):
-        """A real socket whose connect() stalls for exactly its configured timeout."""
+    class SlowConnect(socket.socket):
+        """A real socket: two slow refusals, then a connect stalling for its timeout.
+
+        Each connect moves the budget's clock by the time it would take, so the
+        timeouts are exact however late the host's scheduler wakes a sleeper.
+        """
 
         def connect(self, address):
             attempts.append(self.gettimeout())
-            time.sleep(self.gettimeout())
+            if len(attempts) < 3:
+                now[0] += REFUSE_SECONDS
+                raise ConnectionRefusedError("synthetic slow refusal")
+            now[0] += self.gettimeout()
             raise TimeoutError("synthetic stalled connect")
 
     address = ("127.0.0.1", 9)
-    resolved = [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", address)] * 5
+    resolved = [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", address)] * 4
     monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: list(resolved))
-    monkeypatch.setattr(socket, "socket", StallingConnect)
+    monkeypatch.setattr(socket, "socket", SlowConnect)
+    deadline = audit.Deadline(DEADLINE_SECONDS, clock=lambda: now[0])
 
-    elapsed, error = timed_failure(lambda: fetch(entry, deadline=audit.Deadline(DEADLINE_SECONDS)))
+    with pytest.raises(audit.AuditError, match="^overall capture deadline expired$"):
+        fetch(entry, deadline=deadline)
 
-    assert elapsed < LATE_SECONDS
-    assert sum(attempts) <= DEADLINE_SECONDS
-    assert error == "overall capture deadline expired"
+    # A refusal moves on to the next address, which may wait only what the
+    # earlier attempts left; the stall then spends exactly the rest.
+    assert attempts == pytest.approx(
+        [DEADLINE_SECONDS, DEADLINE_SECONDS - REFUSE_SECONDS, DEADLINE_SECONDS - 2 * REFUSE_SECONDS]
+    )
+    assert now[0] == pytest.approx(DEADLINE_SECONDS)

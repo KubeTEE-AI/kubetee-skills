@@ -8,6 +8,7 @@ attestation verdict.
 from __future__ import annotations
 
 import argparse
+import base64
 import errno
 import hashlib
 import json
@@ -66,6 +67,19 @@ RFC3339_RE = re.compile(
     r"(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})\Z"
 )
 KEYSET_DIGEST_RE = re.compile(r"keyset_digest sha256:[0-9a-f]{64}\Z")
+SHA256_DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}\Z")
+# The pinned verifier's --tls-domain default, whose keyset key it pins.
+TLS_DOMAIN = "llm.kubetee.ai"
+# Rust's str::trim strips the Unicode White_Space set, which differs from
+# Python's str.isspace() (U+001C..U+001F are Python-only white space).
+RUST_WHITE_SPACE = (
+    "\t\n\x0b\x0c\r \x85\xa0\u1680"
+    + "".join(chr(point) for point in range(0x2000, 0x200B))
+    + "\u2028\u2029\u202f\u205f\u3000"
+)
+BASE64_URL_SAFE_RE = re.compile(r"[A-Za-z0-9_-]*\Z")
+BASE64_STANDARD_RE = re.compile(r"(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?\Z")
+LEAF_DER_ERROR = "tls_leaf.der is not a DER X.509 certificate"
 SNP_IDENTITY_PASS_RE = re.compile(
     r"PASS snp-machine-identity chip_id allowlisted chip_id=[0-9a-f]{128}\Z"
 )
@@ -74,6 +88,15 @@ PRESENT_EAR_PASS_RE = re.compile(
     r"submodules=[1-9][0-9]*\+SNP-chip-id\+launch-measurement\Z"
 )
 TLS_KEY_CUSTODY_PASS = "PASS tls-key-custody the connection key is the quote-bound per-boot key"
+# The pinned verifier's two reference-measurement PASS lines (lib.rs
+# reference_measurement_pass); a release entry names an image_ref that its
+# registry.rs is_release_image_ref accepted.
+CURRENT_TUPLE_PASS = "PASS reference-measurement launch_measurement+host_data+report_version"
+RELEASE_ENTRY_PASS_RE = re.compile(
+    r"PASS reference-measurement signed release entry "
+    r"ghcr\.io/kubetee-ai/litellm-database:[A-Za-z0-9._+-]+@sha256:[0-9a-f]{64} "
+    r"launch_measurement\+host_data\+report_version\Z"
+)
 REQUIRED_CHECKS = frozenset(
     {
         "protocol-label",
@@ -253,18 +276,27 @@ def _receive(connection: Any, deadline: Deadline, limit: int) -> bytes:
 
 
 def _response_head(
-    connection: Any, deadline: Deadline
+    connection: Any, deadline: Deadline, max_bytes: int
 ) -> tuple[int, dict[bytes, list[bytes]], bytearray]:
-    """Read and strictly parse one status line and header section; keep early body bytes."""
+    """Read and strictly parse one status line and header section; keep early body bytes.
 
+    The receive that ends the header can also carry body bytes, so each
+    receive asks for at most max_bytes + 2: the final terminator byte and no
+    more than the max_bytes + 1 body bytes the body reader itself allows.
+    """
+
+    limit = min(RECEIVE_MAX_BYTES, max_bytes + 2)
     buffer = bytearray()
     end = -1
     while end < 0:
-        if len(buffer) > HEADER_MAX_BYTES:
+        # The CRLF CRLF can still begin in the last three bytes received, so
+        # a head of exactly HEADER_MAX_BYTES stays acceptable however the
+        # terminator is segmented; only a longer buffer cannot end in time.
+        if len(buffer) > HEADER_MAX_BYTES + 3:
             raise AuditError(
                 f"public response header section exceeds the {HEADER_MAX_BYTES}-byte limit"
             )
-        chunk = _receive(connection, deadline, RECEIVE_MAX_BYTES)
+        chunk = _receive(connection, deadline, limit)
         if not chunk:
             raise AuditError("public endpoint closed the connection before the header ended")
         start = max(0, len(buffer) - 3)
@@ -321,7 +353,7 @@ def _declared_length(fields: dict[bytes, list[bytes]], max_bytes: int) -> int | 
 def _response_body(
     connection: Any, deadline: Deadline, body: bytearray, declared: int | None, max_bytes: int
 ) -> bytes:
-    """Read exactly the declared length, or to a clean close, never beyond max_bytes."""
+    """Read exactly the declared length, or to a clean close; never past max_bytes + 1."""
 
     if declared is not None:
         if len(body) > declared:
@@ -345,10 +377,14 @@ def _read_response(connection: Any, *, deadline: Deadline, max_bytes: int) -> by
 
     No buffered reader or http.client parser is involved: a trickled header or
     body cannot stretch any wait past the shared budget, and no framing, chunk
-    sizes included, can make the reader buffer more than max_bytes of body.
+    sizes included, can make the reader receive more than max_bytes + 1 body
+    bytes. After the header, a Content-Length body is never read past its
+    declared length.
     """
 
-    status, fields, body = _response_head(connection, deadline)
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
+        raise AuditError("byte limit must be a positive integer")
+    status, fields, body = _response_head(connection, deadline, max_bytes)
     if status != 200:
         raise AuditError(f"public endpoint returned HTTP {status}; redirects are not followed")
     declared = _declared_length(fields, max_bytes)
@@ -972,6 +1008,11 @@ def check_verdict(
             elif name == "tls-key-custody":
                 if line != TLS_KEY_CUSTODY_PASS:
                     raise AuditError("tls-key-custody has an invalid pinned-verifier PASS shape")
+            elif name == "reference-measurement":
+                if line != CURRENT_TUPLE_PASS and RELEASE_ENTRY_PASS_RE.fullmatch(line) is None:
+                    raise AuditError(
+                        "reference-measurement has an invalid pinned-verifier PASS shape"
+                    )
             elif name not in REQUIRED_CHECKS:
                 raise AuditError(f"unexpected extra PASS check {name}")
             if name in passed:
@@ -1302,6 +1343,167 @@ def _check_capture_manifest(manifest: dict[str, Any], captured: dict[str, bytes]
             raise AuditError(f"{name} does not match the capture manifest")
 
 
+def decode_pkix_pubkey(value: str) -> bytes:
+    """Decode a statement's pkix_pubkey_b64url as the pinned verifier does.
+
+    binding.rs decode_pkix_pubkey at the pin rejects only an empty value, trims
+    Unicode white space, pads to a multiple of four, then decodes canonical
+    unpadded URL-safe base64 of the value without its trailing "=", else
+    canonical padded standard base64; base64 0.23 rejects nonzero trailing bits
+    in both. The error is fixed and never echoes the value.
+    """
+
+    if value:
+        padded = value.strip(RUST_WHITE_SPACE)
+        padded += "=" * (-len(padded) % 4)
+        body = padded.rstrip("=")
+        if BASE64_URL_SAFE_RE.fullmatch(body) and len(body) % 4 != 1:
+            raw = base64.urlsafe_b64decode(body + "=" * (-len(body) % 4))
+            if base64.urlsafe_b64encode(raw).rstrip(b"=") == body.encode("ascii"):
+                return raw
+        if BASE64_STANDARD_RE.fullmatch(padded):
+            raw = base64.b64decode(padded, validate=True)
+            if base64.b64encode(raw) == padded.encode("ascii"):
+                return raw
+    raise AuditError("evidence pkix_pubkey_b64url is not valid base64")
+
+
+def _der_element(der: bytes, start: int, end: int) -> tuple[int, int, int]:
+    """Return the tag, content start and content end of the DER element at start.
+
+    Only a definite length in its shortest form that ends by `end` is DER: a
+    long form needs a nonzero first octet and a value of at least 0x80, which
+    also rejects the indefinite form 0x80. The caller compares the one-byte
+    tag, so a multi-byte tag can never match.
+    """
+
+    if end - start < 2:
+        raise AuditError(LEAF_DER_ERROR)
+    tag, length = der[start], der[start + 1]
+    position = start + 2
+    if length & 0x80:
+        count = length & 0x7F
+        if end - position < count or (count and der[position] == 0):
+            raise AuditError(LEAF_DER_ERROR)
+        length = int.from_bytes(der[position : position + count], "big")
+        position += count
+        if length < 0x80:
+            raise AuditError(LEAF_DER_ERROR)
+    if length > end - position:
+        raise AuditError(LEAF_DER_ERROR)
+    return tag, position, position + length
+
+
+def leaf_spki(der: bytes) -> bytes:
+    """Return the DER SubjectPublicKeyInfo of a DER X.509 certificate.
+
+    A fixed walk, bounded by TLS_LEAF_MAX_BYTES: Certificate (exactly
+    tbsCertificate, signatureAlgorithm and signatureValue), then the
+    TBSCertificate fields up to subjectPublicKeyInfo, then that SPKI's
+    algorithm and key. It reads at most three levels and never recurses, so
+    nesting cannot exhaust the stack. Every failure is one fixed error that
+    echoes no leaf bytes.
+    """
+
+    if len(der) > TLS_LEAF_MAX_BYTES:
+        raise AuditError(LEAF_DER_ERROR)
+    tag, start, end = _der_element(der, 0, len(der))
+    if tag != 0x30 or end != len(der):
+        raise AuditError(LEAF_DER_ERROR)
+    tbs_tag, tbs_start, tbs_end = _der_element(der, start, end)
+    algorithm_tag, _, algorithm_end = _der_element(der, tbs_end, end)
+    signature_tag, _, signature_end = _der_element(der, algorithm_end, end)
+    if (tbs_tag, algorithm_tag, signature_tag) != (0x30, 0x30, 0x03) or signature_end != end:
+        raise AuditError(LEAF_DER_ERROR)
+    tag, _, position = _der_element(der, tbs_start, tbs_end)
+    if tag == 0xA0:  # [0] EXPLICIT version, absent for v1
+        tag, _, position = _der_element(der, position, tbs_end)
+    if tag != 0x02:  # serialNumber
+        raise AuditError(LEAF_DER_ERROR)
+    for _ in range(4):  # signature, issuer, validity, subject
+        tag, _, position = _der_element(der, position, tbs_end)
+        if tag != 0x30:
+            raise AuditError(LEAF_DER_ERROR)
+    spki_tag, spki_start, spki_end = _der_element(der, position, tbs_end)
+    if spki_tag != 0x30:
+        raise AuditError(LEAF_DER_ERROR)
+    algorithm_tag, _, algorithm_end = _der_element(der, spki_start, spki_end)
+    key_tag, _, key_end = _der_element(der, algorithm_end, spki_end)
+    if (algorithm_tag, key_tag) != (0x30, 0x03) or key_end != spki_end:
+        raise AuditError(LEAF_DER_ERROR)
+    return der[position:spki_end]
+
+
+def _check_tls_leaf_key(leaf: bytes, evidence: dict[str, Any]) -> None:
+    """Require the stored leaf's key to be the quote-bound key the evidence names.
+
+    The pinned verifier compares SHA-256 of the leaf's DER SPKI with SHA-256 of
+    the v2 statement's decoded pkix_pubkey_b64url (tls-key-custody), and with
+    the first keyset tls_public_keys spki_sha256 for its TLS domain, any leading
+    "sha256:" removed and lowercased (the SPKI pin, binding.rs at the pin). It
+    checks only the leaf it is given; this checks the leaf collect stored.
+    """
+
+    statement_error = (
+        "evidence bindings.report_data_statement must be a JSON object "
+        "with a pkix_pubkey_b64url string"
+    )
+    text = _object_at(evidence, ("bindings",)).get("report_data_statement")
+    if not isinstance(text, str):
+        raise AuditError(statement_error)
+    try:
+        statement = _json_object(text, "statement")
+    except AuditError:
+        raise AuditError(statement_error) from None
+    key = statement.get("pkix_pubkey_b64url")
+    if not isinstance(key, str):
+        raise AuditError(statement_error)
+    bound = hashlib.sha256(decode_pkix_pubkey(key)).hexdigest()
+
+    entries = _object_at(evidence, ("keyset",)).get("tls_public_keys")
+    if not isinstance(entries, list):
+        raise AuditError("evidence keyset.tls_public_keys must be a list")
+    pinned = None
+    for entry in entries:
+        if not (
+            isinstance(entry, dict)
+            and isinstance(entry.get("domain"), str)
+            and isinstance(entry.get("spki_sha256"), str)
+        ):
+            raise AuditError(
+                "evidence keyset.tls_public_keys entries need string domain and spki_sha256"
+            )
+        if pinned is None and entry["domain"] == TLS_DOMAIN:
+            pinned = entry["spki_sha256"]
+    if pinned is None:
+        raise AuditError(f"evidence keyset names no TLS key for {TLS_DOMAIN}")
+    while pinned.startswith("sha256:"):
+        pinned = pinned[len("sha256:") :]
+
+    served = hashlib.sha256(leaf_spki(leaf)).hexdigest()
+    if served != bound:
+        raise AuditError("tls_leaf.der key is not the quote-bound key in the evidence")
+    if served != pinned.lower():
+        raise AuditError(f"tls_leaf.der key is not the keyset tls_public_keys key for {TLS_DOMAIN}")
+
+
+def _check_report_keyset_digest(report: str, evidence: dict[str, Any]) -> None:
+    """Require the report's keyset_digest line to name this evidence's keyset digest.
+
+    The pinned verifier prints bindings.keyset_digest only after recomputing it
+    from the evidence's keyset, so a report run on evidence with another keyset
+    names another digest. check_verdict has already required exactly one line.
+    """
+
+    digest = _object_at(evidence, ("bindings",)).get("keyset_digest")
+    if not isinstance(digest, str) or SHA256_DIGEST_RE.fullmatch(digest) is None:
+        raise AuditError(
+            "evidence bindings.keyset_digest must be sha256: and 64 lowercase hex digits"
+        )
+    if f"keyset_digest {digest}" not in report.splitlines():
+        raise AuditError("verifier report keyset_digest is not the evidence bindings.keyset_digest")
+
+
 def verify_audit_inputs(
     *,
     request_path: str | Path,
@@ -1352,6 +1554,7 @@ def verify_audit_inputs(
         reference=reference,
         registry=registry,
     )
+    _check_tls_leaf_key(leaf, evidence)
     check_verdict(
         report,
         no_tdx_guard_passed=guard["no_tdx_relay"],
@@ -1360,6 +1563,7 @@ def verify_audit_inputs(
         ear_issuer=ear_issuer,
         ear_profile=ear_profile,
     )
+    _check_report_keyset_digest(report, evidence)
     return (
         nonce,
         _registry_version(registry),
