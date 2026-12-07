@@ -10,7 +10,6 @@ from __future__ import annotations
 import argparse
 import errno
 import hashlib
-import http.client
 import json
 import math
 import os
@@ -19,10 +18,9 @@ import socket
 import ssl
 import stat
 import sys
+import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -39,7 +37,17 @@ PUBLIC_MAX_BYTES = 4 * 1024 * 1024
 TLS_LEAF_MAX_BYTES = 1024 * 1024
 STATE_MAX_BYTES = 256 * 1024
 STATE_NONCE_CAP = 32
-STATE_SCHEMA = "kubetee.public-snp-state/1"
+STATE_SCHEMA = "kubetee.public-snp-state/2"
+CAPTURE_SCHEMA = "kubetee.public-snp-capture/1"
+CAPTURE_NOTE = "manifest.json is excluded from its own file list"
+CAPTURE_FILES = (
+    "evidence.json",
+    "reference.json",
+    "registry.json",
+    "request.json",
+    "tls_leaf.der",
+)
+MANIFEST_MAX_BYTES = 64 * 1024
 STATE_LOCK_TIMEOUT_SECONDS = 10.0
 STATE_LOCK_POLL_SECONDS = 0.05
 # u64 revisions need at most 20 digits. The larger token allowance retains
@@ -47,6 +55,11 @@ STATE_LOCK_POLL_SECONDS = 0.05
 # integer-digit failure threshold; numeric *values* are validated separately.
 JSON_NUMERIC_MAX_CHARS = 128
 TIMEOUT_SECONDS = 20
+# HTTP/1.x response framing bounds for the fixed public GETs.
+HEADER_MAX_BYTES = 64 * 1024
+HEADER_MAX_FIELDS = 100
+RECEIVE_MAX_BYTES = 64 * 1024
+DEADLINE_EXPIRED = "overall capture deadline expired"
 NONCE_RE = re.compile(r"[0-9a-f]{64}\Z")
 RFC3339_RE = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
@@ -97,22 +110,6 @@ def _require_nonce(nonce: str, label: str = "nonce") -> None:
         raise AuditError(f"{label} must be exactly 64 lowercase hexadecimal characters")
 
 
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Turn every HTTP redirect into an error instead of following it."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-    def _reject_redirect(self, req, fp, code, msg, headers):
-        raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
-
-    http_error_301 = _reject_redirect
-    http_error_302 = _reject_redirect
-    http_error_303 = _reject_redirect
-    http_error_307 = _reject_redirect
-    http_error_308 = _reject_redirect
-
-
 def build_tls_context() -> ssl.SSLContext:
     """Build the validated public TLS 1.3-only context used by both fetch paths."""
 
@@ -144,41 +141,268 @@ class Deadline:
     def remaining(self) -> float:
         remaining = self._end - float(self._clock())
         if remaining <= 0 or not math.isfinite(remaining):
-            raise AuditError("overall capture deadline expired")
+            raise AuditError(DEADLINE_EXPIRED)
         return remaining
 
 
-def _set_response_timeout(response: Any, seconds: float) -> None:
-    """Set the real urllib response socket timeout before each trickle read."""
+UNCLEAN_URL = "public evidence transport requires a clean absolute HTTPS URL"
+_URL_RE = re.compile(r"[!-~]+\Z")
+_HOST_RE = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\Z")
+_TARGET_RE = re.compile(r"/[!-~]*\Z")
+_STATUS_LINE_RE = re.compile(rb"HTTP/1\.[01] ([0-9]{3})(?: [\t\x20-\x7e\x80-\xff]*)?")
+_FIELD_NAME_RE = re.compile(rb"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
+_FIELD_VALUE_RE = re.compile(rb"[\t\x20-\x7e\x80-\xff]*")
+_CONTENT_LENGTH_RE = re.compile(rb"[0-9]{1,19}")
 
-    candidates = [response]
-    seen: set[int] = set()
-    while candidates:
-        current = candidates.pop()
-        if id(current) in seen:
+
+def _get_request(url: str) -> tuple[str, int, bytes]:
+    """Return host, port and the exact credential-free GET bytes for one clean HTTPS URL."""
+
+    if not isinstance(url, str) or _URL_RE.match(url) is None:
+        raise AuditError(UNCLEAN_URL)
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        port = parsed.port or 443
+    except ValueError as exc:
+        raise AuditError(UNCLEAN_URL) from exc
+    host = parsed.hostname or ""
+    target = (parsed.path or "/") + (f"?{parsed.query}" if parsed.query else "")
+    if (
+        parsed.scheme != "https"
+        or _HOST_RE.match(host) is None
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.fragment
+        or _TARGET_RE.match(target) is None
+    ):
+        raise AuditError(UNCLEAN_URL)
+    authority = host if port == 443 else f"{host}:{port}"
+    request = (
+        f"GET {target} HTTP/1.1\r\n"
+        f"Host: {authority}\r\n"
+        "Accept: application/json, application/octet-stream\r\n"
+        "Accept-Encoding: identity\r\n"
+        "User-Agent: kubetee-public-snp-audit/1\r\n"
+        "Connection: close\r\n"
+        "\r\n"
+    ).encode("ascii")
+    return host, port, request
+
+
+def _resolve_within(host: str, port: int, deadline: Deadline) -> list[Any]:
+    """Resolve on a daemon thread so a stalled lookup cannot outlast the shared budget."""
+
+    outcome: list[Any] = []
+    finished = threading.Event()
+
+    def lookup() -> None:
+        try:
+            outcome.append(socket.getaddrinfo(host, port, type=socket.SOCK_STREAM))
+        except (OSError, UnicodeError) as exc:
+            outcome.append(exc)
+        finally:
+            finished.set()
+
+    wait = deadline.remaining()
+    threading.Thread(target=lookup, name="kubetee-audit-resolve", daemon=True).start()
+    if not finished.wait(wait):
+        raise AuditError(DEADLINE_EXPIRED)
+    deadline.remaining()
+    result = outcome[0] if outcome else None
+    if isinstance(result, BaseException):
+        raise AuditError(f"cannot resolve the public endpoint: {type(result).__name__}")
+    if not isinstance(result, list) or not result:
+        raise AuditError("cannot resolve the public endpoint")
+    return result
+
+
+def _connect_within(host: str, port: int, deadline: Deadline) -> socket.socket:
+    """Connect to the first reachable address; every attempt waits only the remaining budget."""
+
+    failure = "no address"
+    for family, kind, protocol, _, address in _resolve_within(host, port, deadline):
+        try:
+            connection = socket.socket(family, kind, protocol)
+        except OSError as exc:
+            failure = type(exc).__name__
             continue
-        seen.add(id(current))
-        sock = getattr(current, "_sock", None)
-        if sock is not None:
-            sock.settimeout(seconds)
-            return
-        attributes = getattr(current, "__dict__", {})
-        if isinstance(attributes, dict):
-            for attribute in ("fp", "raw", "response", "_response"):
-                nested = attributes.get(attribute)
-                if nested is not None:
-                    candidates.append(nested)
+        try:
+            connection.settimeout(deadline.remaining())
+            connection.connect(address)
+        except BaseException as exc:
+            connection.close()
+            if isinstance(exc, TimeoutError):
+                raise AuditError(DEADLINE_EXPIRED) from exc
+            if isinstance(exc, OSError):
+                failure = type(exc).__name__
+                continue
+            raise
+        return connection
+    raise AuditError(f"cannot connect to the public endpoint: {failure}")
+
+
+def _receive(connection: Any, deadline: Deadline, limit: int) -> bytes:
+    """Receive once, waiting no longer than what remains of the shared budget."""
+
+    connection.settimeout(deadline.remaining())
+    try:
+        return connection.recv(limit)
+    except TimeoutError as exc:
+        # The socket timeout was the remaining shared budget, so the budget is spent.
+        raise AuditError(DEADLINE_EXPIRED) from exc
+
+
+def _response_head(
+    connection: Any, deadline: Deadline
+) -> tuple[int, dict[bytes, list[bytes]], bytearray]:
+    """Read and strictly parse one status line and header section; keep early body bytes."""
+
+    buffer = bytearray()
+    end = -1
+    while end < 0:
+        if len(buffer) > HEADER_MAX_BYTES:
+            raise AuditError(
+                f"public response header section exceeds the {HEADER_MAX_BYTES}-byte limit"
+            )
+        chunk = _receive(connection, deadline, RECEIVE_MAX_BYTES)
+        if not chunk:
+            raise AuditError("public endpoint closed the connection before the header ended")
+        start = max(0, len(buffer) - 3)
+        buffer += chunk
+        end = buffer.find(b"\r\n\r\n", start)
+    if end > HEADER_MAX_BYTES:
+        raise AuditError(
+            f"public response header section exceeds the {HEADER_MAX_BYTES}-byte limit"
+        )
+    status_line, *field_lines = bytes(buffer[:end]).split(b"\r\n")
+    status = _STATUS_LINE_RE.fullmatch(status_line)
+    if status is None:
+        raise AuditError("public endpoint returned a malformed HTTP status line")
+    if len(field_lines) > HEADER_MAX_FIELDS:
+        raise AuditError(f"public response exceeds the {HEADER_MAX_FIELDS}-field header limit")
+    fields: dict[bytes, list[bytes]] = {}
+    for line in field_lines:
+        name, separator, value = line.partition(b":")
+        value = value.strip(b" \t")
+        if (
+            not separator
+            or _FIELD_NAME_RE.fullmatch(name) is None
+            or _FIELD_VALUE_RE.fullmatch(value) is None
+        ):
+            raise AuditError("public response contains a malformed header field")
+        fields.setdefault(name.lower(), []).append(value)
+    return int(status.group(1)), fields, buffer[end + 4 :]
+
+
+def _declared_length(fields: dict[bytes, list[bytes]], max_bytes: int) -> int | None:
+    """Accept only identity bytes framed by one Content-Length or by the TLS close."""
+
+    if b"transfer-encoding" in fields:
+        raise AuditError(
+            "public response uses Transfer-Encoding; only a Content-Length "
+            "or connection-close body is accepted"
+        )
+    encodings = fields.get(b"content-encoding")
+    if encodings is not None and [value.lower() for value in encodings] != [b"identity"]:
+        raise AuditError(
+            "public response uses a Content-Encoding; only identity bytes are accepted"
+        )
+    lengths = fields.get(b"content-length")
+    if lengths is None:
+        return None
+    if len(lengths) != 1 or _CONTENT_LENGTH_RE.fullmatch(lengths[0]) is None:
+        raise AuditError("public endpoint returned an invalid Content-Length")
+    declared = int(lengths[0])
+    if declared > max_bytes:
+        raise AuditError(f"public response exceeds the {max_bytes}-byte limit")
+    return declared
+
+
+def _response_body(
+    connection: Any, deadline: Deadline, body: bytearray, declared: int | None, max_bytes: int
+) -> bytes:
+    """Read exactly the declared length, or to a clean close, never beyond max_bytes."""
+
+    if declared is not None:
+        if len(body) > declared:
+            raise AuditError("public response body is longer than its declared Content-Length")
+        while len(body) < declared:
+            chunk = _receive(connection, deadline, min(RECEIVE_MAX_BYTES, declared - len(body)))
+            if not chunk:
+                raise AuditError("public response body ended before its declared Content-Length")
+            body += chunk
+        return bytes(body)
+    while len(body) <= max_bytes:
+        chunk = _receive(connection, deadline, min(RECEIVE_MAX_BYTES, max_bytes - len(body) + 1))
+        if not chunk:
+            return bytes(body)
+        body += chunk
+    raise AuditError(f"public response exceeds the {max_bytes}-byte limit")
+
+
+def _read_response(connection: Any, *, deadline: Deadline, max_bytes: int) -> bytes:
+    """Read one bounded HTTP/1.x 200 response with one raw receive per budget check.
+
+    No buffered reader or http.client parser is involved: a trickled header or
+    body cannot stretch any wait past the shared budget, and no framing, chunk
+    sizes included, can make the reader buffer more than max_bytes of body.
+    """
+
+    status, fields, body = _response_head(connection, deadline)
+    if status != 200:
+        raise AuditError(f"public endpoint returned HTTP {status}; redirects are not followed")
+    declared = _declared_length(fields, max_bytes)
+    result = _response_body(connection, deadline, body, declared, max_bytes)
+    # Recheck the budget after the final read, including a final EOF read.
+    deadline.remaining()
+    return result
+
+
+def _tls_get(
+    url: str,
+    *,
+    deadline: Deadline,
+    max_bytes: int,
+    context: ssl.SSLContext,
+    leaf_max_bytes: int | None = None,
+) -> tuple[bytes, bytes]:
+    """Send one GET on ONE validated TLS 1.3 connection; optionally return its leaf."""
+
+    host, port, request = _get_request(url)
+    raw = _connect_within(host, port, deadline)
+    tls_socket = None
+    leaf = b""
+    try:
+        raw.settimeout(deadline.remaining())
+        # A TCP FIN without TLS close_notify is truncation, never a clean end.
+        tls_socket = context.wrap_socket(raw, server_hostname=host, suppress_ragged_eofs=False)
+        if tls_socket.version() != "TLSv1.3":
+            raise AuditError("public TLS connection did not negotiate TLS 1.3")
+        if leaf_max_bytes is not None:
+            peer = tls_socket.getpeercert(binary_form=True)
+            if not isinstance(peer, bytes) or not peer or len(peer) > leaf_max_bytes:
+                raise AuditError("TLS leaf is missing, malformed, or exceeds its byte limit")
+            leaf = peer
+        tls_socket.settimeout(deadline.remaining())
+        tls_socket.sendall(request)
+        body = _read_response(tls_socket, deadline=deadline, max_bytes=max_bytes)
+    except TimeoutError as exc:
+        # Every socket timeout above was set from the remaining shared budget.
+        raise AuditError(DEADLINE_EXPIRED) from exc
+    finally:
+        if tls_socket is not None:
+            tls_socket.close()
+        raw.close()
+    deadline.remaining()
+    return body, leaf
 
 
 class HttpFetcher:
     """Fetch bounded untouched bytes over validated HTTPS without redirects."""
 
-    def __init__(self, opener: Any | None = None, *, clock=time.monotonic) -> None:
+    def __init__(self, *, context: ssl.SSLContext | None = None, clock=time.monotonic) -> None:
         self._clock = clock
-        self._opener = opener or urllib.request.build_opener(
-            NoRedirect(),
-            urllib.request.HTTPSHandler(context=build_tls_context()),
-        )
+        self._context = context or build_tls_context()
 
     def fetch(
         self,
@@ -188,87 +412,17 @@ class HttpFetcher:
         timeout: float = TIMEOUT_SECONDS,
         deadline: Deadline | None = None,
     ) -> bytes:
-        parsed = urllib.parse.urlsplit(url)
-        if (
-            parsed.scheme != "https"
-            or not parsed.hostname
-            or parsed.username is not None
-            or parsed.password is not None
-            or parsed.fragment
-        ):
-            raise AuditError("public evidence transport requires a clean absolute HTTPS URL")
         if not isinstance(max_bytes, int) or isinstance(max_bytes, bool) or max_bytes < 1:
             raise AuditError("byte limit must be a positive integer")
-        request = urllib.request.Request(
-            url,
-            method="GET",
-            headers={
-                "Accept": "application/json, application/octet-stream",
-                "User-Agent": "kubetee-public-snp-audit/1",
-            },
-        )
         budget = deadline or Deadline(timeout, clock=self._clock)
-        opening_timeout = timeout if deadline is None else budget.remaining()
         try:
-            response = self._opener.open(request, timeout=opening_timeout)
-            with response:
-                _set_response_timeout(response, budget.remaining())
-                if response.status != 200:
-                    raise AuditError(f"public endpoint returned HTTP {response.status}")
-                if response.geturl() != url:
-                    raise AuditError("public endpoint changed URL; redirects are not accepted")
-                content_length = response.headers.get("Content-Length")
-                if content_length is not None:
-                    try:
-                        declared = int(content_length, 10)
-                    except ValueError as exc:
-                        raise AuditError(
-                            "public endpoint returned an invalid Content-Length"
-                        ) from exc
-                    if declared < 0 or declared > max_bytes:
-                        raise AuditError(f"public response exceeds the {max_bytes}-byte limit")
-                chunks: list[bytes] = []
-                total = 0
-                while True:
-                    # Check the shared budget and set the real socket before every trickle read.
-                    _set_response_timeout(response, budget.remaining())
-                    # Read at most one byte beyond the remaining allowance to detect overflow.
-                    chunk = response.read(min(65536, max_bytes - total + 1))
-                    if not chunk:
-                        break
-                    chunks.append(chunk)
-                    total += len(chunk)
-                    if total > max_bytes:
-                        raise AuditError(f"public response exceeds the {max_bytes}-byte limit")
-                body = b"".join(chunks)
-            budget.remaining()
-            return body
+            body, _ = _tls_get(url, deadline=budget, max_bytes=max_bytes, context=self._context)
         except AuditError:
             raise
-        except urllib.error.HTTPError as exc:
-            raise AuditError(
-                f"public endpoint returned HTTP {exc.code}; redirects are not followed"
-            ) from exc
-        except (urllib.error.URLError, TimeoutError, OSError, ssl.SSLError) as exc:
+        # Certificate/hostname failures intentionally have no insecure fallback.
+        except OSError as exc:
             raise AuditError(f"validated HTTPS fetch failed: {type(exc).__name__}") from exc
-
-
-def _evidence_request(nonce: str) -> tuple[str, int, bytes]:
-    """Return host, port and exact GET bytes for the fixed public evidence URL."""
-
-    parsed = urllib.parse.urlsplit(EVIDENCE_URL.format(nonce=nonce))
-    host = parsed.hostname or ""
-    target = f"{parsed.path}?{parsed.query}"
-    request = (
-        f"GET {target} HTTP/1.1\r\n"
-        f"Host: {host}\r\n"
-        "Accept: application/json, application/octet-stream\r\n"
-        "Accept-Encoding: identity\r\n"
-        "User-Agent: kubetee-public-snp-audit/1\r\n"
-        "Connection: close\r\n"
-        "\r\n"
-    ).encode("ascii")
-    return host, parsed.port or 443, request
+        return body
 
 
 def fetch_evidence_with_leaf(
@@ -278,7 +432,6 @@ def fetch_evidence_with_leaf(
     max_bytes: int = PUBLIC_MAX_BYTES,
     leaf_max_bytes: int = TLS_LEAF_MAX_BYTES,
     context: ssl.SSLContext | None = None,
-    connection_factory: Callable[..., Any] | None = None,
 ) -> tuple[bytes, bytes]:
     """GET the evidence and read the server's TLS leaf on ONE validated TLS 1.3 connection.
 
@@ -288,68 +441,22 @@ def fetch_evidence_with_leaf(
     """
 
     _require_nonce(nonce)
-    host, port, request = _evidence_request(nonce)
     tls_context = context or build_tls_context()
-    connect = connection_factory or socket.create_connection
-    raw_socket: Any = None
     try:
-        raw_socket = connect((host, port), timeout=deadline.remaining())
-        raw_socket.settimeout(deadline.remaining())
-        with tls_context.wrap_socket(raw_socket, server_hostname=host) as tls_socket:
-            tls_socket.settimeout(deadline.remaining())
-            if tls_socket.version() != "TLSv1.3":
-                raise AuditError("public TLS connection did not negotiate TLS 1.3")
-            leaf = tls_socket.getpeercert(binary_form=True)
-            if not isinstance(leaf, bytes) or not leaf or len(leaf) > leaf_max_bytes:
-                raise AuditError("TLS leaf is missing, malformed, or exceeds its byte limit")
-            tls_socket.settimeout(deadline.remaining())
-            tls_socket.sendall(request)
-            chunks: list[bytes] = []
-            response = http.client.HTTPResponse(tls_socket, method="GET")
-            try:
-                tls_socket.settimeout(deadline.remaining())
-                response.begin()
-                if response.status != 200:
-                    raise AuditError(
-                        f"public endpoint returned HTTP {response.status}; "
-                        "redirects are not followed"
-                    )
-                content_length = response.getheader("Content-Length")
-                if content_length is not None:
-                    try:
-                        declared = int(content_length, 10)
-                    except ValueError as exc:
-                        raise AuditError(
-                            "public endpoint returned an invalid Content-Length"
-                        ) from exc
-                    if declared < 0 or declared > max_bytes:
-                        raise AuditError(f"public response exceeds the {max_bytes}-byte limit")
-                total = 0
-                while True:
-                    # Check the shared budget before every trickle read.
-                    tls_socket.settimeout(deadline.remaining())
-                    chunk = response.read(min(65536, max_bytes - total + 1))
-                    if not chunk:
-                        break
-                    chunks.append(chunk)
-                    total += len(chunk)
-                    if total > max_bytes:
-                        raise AuditError(f"public response exceeds the {max_bytes}-byte limit")
-            finally:
-                response.close()
-        deadline.remaining()
-        return b"".join(chunks), leaf
+        return _tls_get(
+            EVIDENCE_URL.format(nonce=nonce),
+            deadline=deadline,
+            max_bytes=max_bytes,
+            context=tls_context,
+            leaf_max_bytes=leaf_max_bytes,
+        )
     except AuditError:
         raise
-        # Certificate/hostname failures intentionally have no insecure fallback.
-    except (http.client.HTTPException, TimeoutError, OSError, ssl.SSLError) as exc:
+    # Certificate/hostname failures intentionally have no insecure fallback.
+    except OSError as exc:
         raise AuditError(
             f"validated same-connection evidence capture failed: {type(exc).__name__}"
         ) from exc
-    finally:
-        close = getattr(raw_socket, "close", None)
-        if close is not None:
-            close()
 
 
 def _json_object(text: str, label: str) -> dict[str, Any]:
@@ -409,7 +516,7 @@ def _json_object(text: str, label: str) -> dict[str, Any]:
     return document
 
 
-def _read_bounded_text(path: str | Path, max_bytes: int, *, private: bool = False) -> str:
+def _read_bounded_bytes(path: str | Path, max_bytes: int, *, private: bool = False) -> bytes:
     """Read a regular file through anchored descriptors and prove no overflow."""
 
     if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
@@ -442,10 +549,7 @@ def _read_bounded_text(path: str | Path, max_bytes: int, *, private: bool = Fals
             if total > max_bytes:
                 raise AuditError(f"input exceeds the {max_bytes}-byte limit")
             chunks.append(chunk)
-        try:
-            return b"".join(chunks).decode("utf-8", errors="strict")
-        except UnicodeDecodeError as exc:
-            raise AuditError("input is not valid UTF-8") from exc
+        return b"".join(chunks)
     except AuditError:
         raise
     except OSError as exc:
@@ -457,6 +561,17 @@ def _read_bounded_text(path: str | Path, max_bytes: int, *, private: bool = Fals
             os.close(descriptor)
         if parent_fd >= 0:
             os.close(parent_fd)
+
+
+def _read_bounded_text(path: str | Path, max_bytes: int, *, private: bool = False) -> str:
+    """Read a bounded regular file as strict UTF-8 text."""
+
+    try:
+        return _read_bounded_bytes(path, max_bytes, private=private).decode(
+            "utf-8", errors="strict"
+        )
+    except UnicodeDecodeError as exc:
+        raise AuditError("input is not valid UTF-8") from exc
 
 
 def load_json(path: str | Path, *, max_bytes: int = PUBLIC_MAX_BYTES) -> dict[str, Any]:
@@ -740,7 +855,7 @@ def collect(
     files = dict(captures)
     files["request.json"] = _json_bytes(request)
     manifest = {
-        "schema": "kubetee.public-snp-capture/1",
+        "schema": CAPTURE_SCHEMA,
         "files": [
             {
                 "path": name,
@@ -749,7 +864,7 @@ def collect(
             }
             for name, body in sorted(files.items())
         ],
-        "note": "manifest.json is excluded from its own file list",
+        "note": CAPTURE_NOTE,
     }
     pending = sorted(files.items()) + [("manifest.json", _json_bytes(manifest))]
     try:
@@ -934,6 +1049,7 @@ def _validate_state(state: Any, *, nonce_cap: int = STATE_NONCE_CAP) -> dict[str
         "evidence_sha256",
         "reference_sha256",
         "registry_sha256",
+        "tls_leaf_sha256",
         "report_sha256",
     }
     seen: set[str] = set()
@@ -1148,12 +1264,52 @@ def _accepted_timestamp(now: datetime) -> str:
     return now.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
+def _check_capture_manifest(manifest: dict[str, Any], captured: dict[str, bytes]) -> None:
+    """Require each bound input to be the exact bytes collect recorded in manifest.json.
+
+    The manifest is local bookkeeping, not authentication: this binds the TLS
+    leaf to the evidence it was collected with, so a leaf from any other
+    handshake cannot be substituted between collect and verdict/accept.
+    """
+
+    files = manifest.get("files")
+    if (
+        set(manifest) != {"schema", "files", "note"}
+        or manifest["schema"] != CAPTURE_SCHEMA
+        or manifest["note"] != CAPTURE_NOTE
+        or not isinstance(files, list)
+        or len(files) != len(CAPTURE_FILES)
+    ):
+        raise AuditError("capture manifest must exactly match the collect manifest schema")
+    entries: dict[str, dict[str, Any]] = {}
+    for entry in files:
+        if (
+            not isinstance(entry, dict)
+            or set(entry) != {"path", "size", "sha256"}
+            or entry["path"] not in CAPTURE_FILES
+            or entry["path"] in entries
+        ):
+            raise AuditError("capture manifest must exactly match the collect manifest schema")
+        entries[entry["path"]] = entry
+    for name in CAPTURE_FILES:
+        body = captured[name]
+        entry = entries[name]
+        if (
+            type(entry["size"]) is not int
+            or entry["size"] != len(body)
+            or entry["sha256"] != hashlib.sha256(body).hexdigest()
+        ):
+            raise AuditError(f"{name} does not match the capture manifest")
+
+
 def verify_audit_inputs(
     *,
     request_path: str | Path,
     evidence_path: str | Path,
     reference_path: str | Path,
     registry_path: str | Path,
+    tls_leaf_path: str | Path,
+    manifest_path: str | Path,
     report_path: str | Path,
     now: datetime,
     ear_jwks: Any = None,
@@ -1166,8 +1322,24 @@ def verify_audit_inputs(
     evidence, evidence_raw = _document_with_bytes(evidence_path, "evidence")
     reference, reference_raw = _document_with_bytes(reference_path, "reference")
     registry, registry_raw = _document_with_bytes(registry_path, "registry")
+    leaf = _read_bounded_bytes(tls_leaf_path, TLS_LEAF_MAX_BYTES)
+    if not leaf:
+        raise AuditError("TLS leaf is missing, malformed, or exceeds its byte limit")
+    manifest = _json_object(
+        _read_bounded_text(manifest_path, MANIFEST_MAX_BYTES), "capture manifest"
+    )
     report_raw = _read_bounded_text(report_path, PUBLIC_MAX_BYTES).encode("utf-8")
     report = report_raw.decode("utf-8")
+    _check_capture_manifest(
+        manifest,
+        {
+            "evidence.json": evidence_raw,
+            "reference.json": reference_raw,
+            "registry.json": registry_raw,
+            "request.json": request_raw,
+            "tls_leaf.der": leaf,
+        },
+    )
     _expect(request, ("schema",), "kubetee.public-snp-request/1")
     _require_nonce(request.get("nonce"), "request nonce")
     nonce = request["nonce"]
@@ -1196,6 +1368,7 @@ def verify_audit_inputs(
             "evidence_sha256": _digest(evidence_raw),
             "reference_sha256": _digest(reference_raw),
             "registry_sha256": _digest(registry_raw),
+            "tls_leaf_sha256": _digest(leaf),
             "report_sha256": _digest(report_raw),
         },
     )
@@ -1208,6 +1381,8 @@ def accept_audit(
     evidence_path: str | Path,
     reference_path: str | Path,
     registry_path: str | Path,
+    tls_leaf_path: str | Path,
+    manifest_path: str | Path,
     report_path: str | Path,
     now: datetime,
     ear_jwks: Any = None,
@@ -1230,6 +1405,8 @@ def accept_audit(
             evidence_path=evidence_path,
             reference_path=reference_path,
             registry_path=registry_path,
+            tls_leaf_path=tls_leaf_path,
+            manifest_path=manifest_path,
             report_path=report_path,
             now=now,
             ear_jwks=ear_jwks,
@@ -1272,6 +1449,12 @@ def _add_audit_paths(command: argparse.ArgumentParser) -> None:
     command.add_argument("--evidence", type=Path, required=True)
     command.add_argument("--reference", type=Path, required=True)
     command.add_argument("--registry", type=Path, required=True)
+    command.add_argument(
+        "--tls-leaf", type=Path, required=True, help="the tls_leaf.der collect stored"
+    )
+    command.add_argument(
+        "--manifest", type=Path, required=True, help="the manifest.json collect wrote"
+    )
     command.add_argument("--report", type=Path, required=True)
     command.add_argument("--now", help="strict RFC3339 comparison time; defaults to current UTC")
     command.add_argument("--ear-jwks", type=Path, help="separately pinned local AS JWKS")
@@ -1319,6 +1502,8 @@ def _audit_cli_kwargs(arguments: argparse.Namespace) -> dict[str, Any]:
         "evidence_path": arguments.evidence,
         "reference_path": arguments.reference,
         "registry_path": arguments.registry,
+        "tls_leaf_path": arguments.tls_leaf,
+        "manifest_path": arguments.manifest,
         "report_path": arguments.report,
         "now": _parse_now(arguments.now),
         "ear_jwks": load_json(arguments.ear_jwks) if arguments.ear_jwks else None,

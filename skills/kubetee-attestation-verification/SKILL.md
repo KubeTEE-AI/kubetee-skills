@@ -73,13 +73,18 @@ Run from this skill directory and invoke every runbook command with `terminal`.
    `--allow-kbs-tls-key`; omitting `--signing-key` selects the verifier's
    built-in pin.
 2. **Collect before judging.** Run `collect` only into an absent or empty output
-   directory. Three fixed public GETs share one 20-second total deadline, and
-   the evidence GET's validated TLS 1.3 connection also supplies the DER leaf:
-   the leaf must come from the same TLS connection as the evidence. Never
-   substitute separate fetch and handshake commands. The request nonce,
-   untouched evidence and reference bodies, DER leaf, and manifest digest/size
-   entries are the capture contract. The helper never overwrites existing bytes
-   and anchors writes against symlink/rename swaps.
+   directory. Three fixed public GETs share one 20-second total deadline.
+   Name resolution, every connect attempt, the TLS handshake and every read
+   draw on it, so a slow or trickling server cannot stretch it. The evidence
+   GET's validated TLS 1.3 connection also supplies the DER leaf: the leaf must
+   come from the same TLS connection as the evidence. Never substitute separate
+   fetch and handshake commands. Each response must be an HTTP 200 identity
+   body framed by one `Content-Length` or ended by the server's TLS
+   close_notify; `Transfer-Encoding`, a short body and a close without
+   close_notify before the body is complete fail (runbook step 3). The request
+   nonce, untouched evidence and reference bodies, DER leaf, and manifest
+   digest/size entries are the capture contract. The helper never overwrites
+   existing bytes and anchors writes against symlink/rename swaps.
 3. **Bootstrap state once, not an attestation.** On the first audit only, run
    `init-state` against the selected registry. It creates an empty accepted
    nonce history and an operator-selected registry floor; it is not a historical
@@ -97,10 +102,14 @@ Run from this skill directory and invoke every runbook command with `terminal`.
    result before any helper verdict or acceptance command.
 6. **Check and accept the same result.** Run bound-input `verdict` for a
    report-only check, then `accept` with the identical inputs after exit 0.
+   Both also take collect's `tls_leaf.der` and `manifest.json` and require
+   every bound file to have the exact size and SHA-256 that `collect` recorded,
+   so the leaf the verifier checked is the one from the evidence connection.
    `verdict` never changes state. `accept` reruns the guard and exact report
-   coverage, binds request/evidence/reference/registry/report hashes to the
-   nonce and revision, and persists only then. `ACCEPT` prints only accepted
-   entry count and registry floor, never source evidence or a machine identity.
+   coverage, binds request/evidence/reference/registry/TLS-leaf/report hashes
+   (the leaf as `tls_leaf_sha256`) to the nonce and revision, and persists only
+   then. `ACCEPT` prints only accepted entry count and registry floor, never
+   source evidence or a machine identity.
 
 `RESULT-COVERAGE PASS` and `ACCEPT` require all ten audit checks, one overall
 `VERDICT PASS`, no FAIL or unexpected/duplicate status, an exact allowlisted SNP
@@ -140,7 +149,12 @@ verifier flag with bound inputs plus this mandatory accepted-state lifecycle.
 
 Version 0.3.0 pins verifier `77bb4b5`, requires its `tls-key-custody` check
 (ten checks) and captures the TLS leaf on the connection that fetched the
-evidence.
+evidence. The pin also brings two verifier rules the helper does not check
+itself: SNP release membership and keyset-bound v2 contexts (next section).
+`verdict` and `accept` now also take the collected leaf and manifest, and
+accepted entries record `tls_leaf_sha256` in state schema
+`kubetee.public-snp-state/2`. A 0.2.0 state is rejected, so bootstrap a new
+one.
 
 ## What a complete PASS does and does not prove
 
@@ -158,6 +172,19 @@ attestation cannot be replayed onto another connection.
 Custody covers only the connection this run checked: it does not prove that no
 other valid certificate exists for the name, and a client that checks only
 WebPKI may accept a different key.
+
+`reference-measurement` admits the report through the reference's signed
+`release_measurements` allowlist when the document carries one: the launch
+measurement and HOST_DATA must equal exactly one entry, and staging and both
+generations of a production rollout are entries. So a PASS can come from any
+signed release entry, not only the document's current tuple, and the line then
+names that entry's image:
+`PASS reference-measurement signed release entry <image_ref> launch_measurement+host_data+report_version`.
+Compare `<image_ref>` with the release you expect when that matters. A
+reference without the list is matched against its current tuple.
+`request-binding` requires the v2 statement context to be exactly
+`llm.kubetee.ai/tls-possession/<keyset_digest>`; evidence bound to any other
+context fails.
 
 It does not attest TDX controls, TDX/GPU/PCK/PIID identity, backend execution,
 model weights, a particular prompt/completion, or future connections. Public

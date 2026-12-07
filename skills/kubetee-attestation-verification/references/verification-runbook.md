@@ -12,6 +12,11 @@ The helper source and synthetic tests never build or execute the Rust verifier.
 
 Version 0.3.0 pins verifier `77bb4b5`, requires `tls-key-custody`, and has
 `collect` read the TLS leaf from the connection that fetched the evidence.
+The pin also admits SNP reports by signed release membership and requires
+keyset-bound v2 contexts (step 8). `verdict` and `accept` take the collected
+leaf and manifest, and accepted state records the leaf digest in schema
+`kubetee.public-snp-state/2`. Bootstrap new state rather than reuse a 0.2.0
+one, which is rejected.
 
 ## 1. Obtain and build the reviewed source pin
 
@@ -147,6 +152,10 @@ monotonic deadline, not independent 20-second budgets:
 - `https://kubetee.ai/.well-known/tee-measurements.json`
 - `https://kubetee.ai/.well-known/tee-measurements-registry.json`
 
+Name resolution, every connect attempt, the TLS handshake and every read draw
+on that one budget. Each read waits at most the time that remains, so a server
+that trickles bytes cannot stretch it.
+
 The evidence and the leaf come from the same TLS connection because the
 gateway can serve each connection from a different attested guest with its own
 TLS key: a leaf from a separate connection can fail `tls-key-custody`. Never
@@ -156,6 +165,17 @@ Each JSON body is capped at 4 MiB and the DER leaf at 1 MiB. HTTPS uses normal
 CA/hostname verification, requires TLS 1.3, forwards no Authorization, and
 refuses redirects. Certificate, hostname, protocol, deadline and oversize
 errors have no insecure fallback.
+
+The helper parses each response itself, not with `http.client`. It requires
+an HTTP/1.0 or HTTP/1.1 status 200 with at most 100 header fields in at most
+64 KiB, and an identity body: no `Transfer-Encoding` and no `Content-Encoding`
+other than `identity`. The body is framed either by exactly one
+`Content-Length`, checked against the cap as soon as the header section ends,
+or by the server's TLS close_notify. A body shorter than its `Content-Length`,
+a connection that closes without close_notify before the body is complete, any
+other status (redirects and 1xx included) and a malformed status line or
+header field all fail with a fixed message; only a non-200 status code is
+echoed.
 
 The helper anchors the output directory with NOFOLLOW descriptors before any
 network operation. It exclusively creates fixed files with mode 0600 and never
@@ -342,6 +362,8 @@ python3 scripts/attestation_audit.py verdict \
   --evidence "$RUN/evidence.json" \
   --reference "$RUN/reference.json" \
   --registry "$RUN/registry.json" \
+  --tls-leaf "$RUN/tls_leaf.der" \
+  --manifest "$RUN/manifest.json" \
   --report "$RUN/verdict.txt"
 ```
 
@@ -353,10 +375,17 @@ pinned JWKS path as the value of `--ear-jwks`:
 ```
 
 Require `RESULT-COVERAGE PASS ... state unchanged`. Bounded evidence,
-reference, registry, request and report inputs are each capped at 4 MiB. The
-helper reruns the guard and requires one overall `VERDICT PASS`, no FAIL, all
-ten checks below, exactly one evidence-matched EAR outcome, and one guarded
-SNP-only registry SKIP:
+reference, registry, request and report inputs are each capped at 4 MiB.
+`--tls-leaf` is the same `tls_leaf.der` the verifier read, and `--manifest` is
+the `manifest.json` that `collect` wrote. Every bound file (request, evidence,
+reference, registry and leaf) must have the exact size and SHA-256 that
+`collect` recorded, so a leaf from any other handshake is rejected. The
+manifest is local bookkeeping, not authentication: it ties the files of one
+capture together.
+
+The helper reruns the guard and requires one overall `VERDICT PASS`, no FAIL,
+all ten checks below, exactly one evidence-matched EAR outcome, and one
+guarded SNP-only registry SKIP:
 
 - `protocol-label`
 - `amd-chain`
@@ -377,6 +406,28 @@ guard. The pinned source may additionally emit exact `PASS registry-signature
 ed25519` and one `keyset_digest sha256:<64hex>` line. Unknown extra PASS checks,
 unknown statuses, duplicate outcomes, or missing required checks fail.
 
+`reference-measurement` has two pinned PASS shapes. A reference without a
+signed `release_measurements` list must match its current tuple:
+
+```text
+PASS reference-measurement launch_measurement+host_data+report_version
+```
+
+With the list, the report's launch measurement and HOST_DATA must equal
+exactly one signed entry, and staging and both generations of a production
+rollout are entries. The line then names that entry's image:
+
+```text
+PASS reference-measurement signed release entry <image_ref> launch_measurement+host_data+report_version
+```
+
+So a PASS can come from any signed release entry, not only the current tuple.
+Compare `<image_ref>` with the release you expect when that matters; the
+helper requires a `reference-measurement` PASS but does not restrict which
+shape it has. At this pin `request-binding` also requires the v2 statement
+context to be exactly `llm.kubetee.ai/tls-possession/<keyset_digest>`, so
+evidence bound to any other context fails.
+
 An unavailable, malformed or signature-invalid registry is an evidence gap.
 A valid signed registry with no matching active record is a rejection. Neither
 condition may become acceptance by reporting `UNAVAILABLE`, absence, or SKIP.
@@ -393,15 +444,18 @@ python3 scripts/attestation_audit.py accept "$STATE" \
   --evidence "$RUN/evidence.json" \
   --reference "$RUN/reference.json" \
   --registry "$RUN/registry.json" \
+  --tls-leaf "$RUN/tls_leaf.der" \
+  --manifest "$RUN/manifest.json" \
   --report "$RUN/verdict.txt"
 ```
 
 For present EAR, append the identical three EAR policy arguments used in steps
 7-8. On success the helper records accepted timestamp, request nonce, signed
 registry version, and SHA-256 of exact request/evidence/reference/registry/
-report bytes. It stores no model/output claim and requires no live machine ID
-beyond what the public report already contained. There is no recording of
-private source evidence in state output.
+TLS leaf/report bytes (the leaf as `tls_leaf_sha256`). It stores no
+model/output claim and requires no live machine ID beyond what the public
+report already contained. There is no recording of private source evidence in
+state output.
 
 Acceptance rejects missing prior state, retained-nonce replay, registry
 downgrade, malformed/non-object/duplicate-key state, invalid negative/u64

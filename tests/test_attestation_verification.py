@@ -1,10 +1,10 @@
 """Synthetic tests for the bounded public SNP evidence audit helpers.
 
 No live evidence, service identity, credential, or network transport is used here.
+The real-socket transport tests are in test_attestation_transport.py.
 """
 
 import hashlib
-import io
 import json
 import multiprocessing
 import os
@@ -14,11 +14,8 @@ import ssl
 import stat
 import sys
 import threading
-import urllib.error
-import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -29,8 +26,6 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 from attestation_audit import (
     AuditError,
-    HttpFetcher,
-    NoRedirect,
     build_tls_context,
     check_verdict,
     collect,
@@ -130,56 +125,6 @@ def check_absent(report, no_tdx_guard_passed=True):
     )
 
 
-class FakeResponse(io.BytesIO):
-    def __init__(self, body, *, url, status=200, headers=None):
-        super().__init__(body)
-        self.status = status
-        self._url = url
-        self.headers = headers or {}
-        self.bytes_read = 0
-        self.read_sizes = []
-
-    def read(self, size: int | None = -1):
-        self.read_sizes.append(size)
-        chunk = super().read(-1 if size is None else size)
-        self.bytes_read += len(chunk)
-        return chunk
-
-    def geturl(self):
-        return self._url
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args):
-        self.close()
-
-
-class LateEofResponse(FakeResponse):
-    def __init__(self, body, *, url, now, eof_time):
-        super().__init__(body, url=url)
-        self.now = now
-        self.eof_time = eof_time
-
-    def read(self, size=-1):
-        chunk = super().read(size)
-        if not chunk:
-            self.now[0] = self.eof_time
-        return chunk
-
-
-class RecordingOpener:
-    def __init__(self, response):
-        self.response = response
-        self.calls = []
-
-    def open(self, request, timeout):
-        self.calls.append((request, timeout))
-        if isinstance(self.response, Exception):
-            raise self.response
-        return self.response
-
-
 class FakeFetcher:
     """Serve only the two signed-reference documents over plain validated HTTPS."""
 
@@ -194,131 +139,6 @@ class FakeFetcher:
         return self.bodies[url]
 
 
-def expected_evidence_request(nonce=FRESH):
-    return (
-        f"GET /v1/attestation?nonce={nonce} HTTP/1.1\r\n"
-        "Host: llm.kubetee.ai\r\n"
-        "Accept: application/json, application/octet-stream\r\n"
-        "Accept-Encoding: identity\r\n"
-        "User-Agent: kubetee-public-snp-audit/1\r\n"
-        "Connection: close\r\n"
-        "\r\n"
-    ).encode("ascii")
-
-
-def http_response(body, *, status="200 OK", headers=None):
-    fields = {"Content-Type": "application/json", "Content-Length": str(len(body))}
-    fields.update(headers or {})
-    head = "".join(f"{name}: {value}\r\n" for name, value in fields.items() if value is not None)
-    return f"HTTP/1.1 {status}\r\n{head}\r\n".encode("ascii") + body
-
-
-class FakeStream(io.BytesIO):
-    """Response bytes of one synthetic connection; optionally advance a clock at EOF."""
-
-    def __init__(self, data, on_eof=None):
-        super().__init__(data)
-        self.on_eof = on_eof
-
-    def _eof(self, chunk_length, requested):
-        if chunk_length == 0 and requested != 0 and self.on_eof is not None:
-            self.on_eof()
-
-    def read(self, size: int | None = -1):
-        chunk = super().read(size)
-        self._eof(len(chunk), size)
-        return chunk
-
-    def readinto(self, buffer):
-        count = super().readinto(buffer)
-        self._eof(count, len(buffer))
-        return count
-
-
-class FakeTLSConnection:
-    """One synthetic validated TLS connection: its leaf and its HTTP response."""
-
-    def __init__(
-        self,
-        response,
-        *,
-        leaf: bytes | None = b"synthetic-der-leaf",
-        version="TLSv1.3",
-        on_eof=None,
-    ):
-        self.response = response
-        self.leaf = leaf
-        self._version = version
-        self.on_eof = on_eof
-        self.sent = []
-        self.timeouts = []
-        self.closed = False
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args):
-        self.closed = True
-
-    def version(self):
-        return self._version
-
-    def getpeercert(self, binary_form):
-        assert binary_form is True
-        return self.leaf
-
-    def settimeout(self, value):
-        self.timeouts.append(value)
-
-    def sendall(self, data):
-        self.sent.append(bytes(data))
-
-    def makefile(self, mode):
-        assert mode == "rb"
-        return FakeStream(self.response, on_eof=self.on_eof)
-
-    def close(self):
-        self.closed = True
-
-
-class RecordingTLSContext:
-    def __init__(self, connections):
-        self.connections = list(connections)
-        self.wrapped = []
-
-    def wrap_socket(self, sock, *, server_hostname):
-        self.wrapped.append((sock, server_hostname))
-        connection = self.connections.pop(0)
-        if isinstance(connection, Exception):
-            raise connection
-        return connection
-
-
-class RecordingConnector:
-    def __init__(self):
-        self.calls = []
-        self.sockets = []
-
-    def __call__(self, address, *, timeout):
-        self.calls.append((address, timeout))
-        raw = SimpleNamespace(settimeout=lambda value: None, close=lambda: None)
-        self.sockets.append(raw)
-        return raw
-
-
-def capture_over(connection, *, deadline=None, connector=None, **kwargs):
-    connector = connector or RecordingConnector()
-    context = RecordingTLSContext([connection])
-    result = audit.fetch_evidence_with_leaf(
-        FRESH,
-        deadline=deadline or audit.Deadline(4),
-        context=context,
-        connection_factory=connector,
-        **kwargs,
-    )
-    return result, context, connector
-
-
 def test_two_fresh_nonces_are_distinct_64_lowercase_hex():
     first = fresh_nonce()
     second = fresh_nonce()
@@ -330,250 +150,12 @@ def test_two_fresh_nonces_are_distinct_64_lowercase_hex():
     assert second == second.lower()
 
 
-def test_http_fetcher_preserves_exact_synthetic_bytes_and_bounds_reads():
-    url = "https://public.invalid/synthetic"
-    response = FakeResponse(b'{"synthetic":"\xc3\xa9"}\n', url=url)
-    opener = RecordingOpener(response)
-    fetcher = HttpFetcher(opener=opener)
-
-    assert fetcher.fetch(url, max_bytes=128, timeout=7) == b'{"synthetic":"\xc3\xa9"}\n'
-    request, timeout = opener.calls[0]
-    assert request.full_url == url
-    assert timeout == 7
-    assert "Authorization" not in request.headers
-    # A bounded implementation asks for at most max_bytes + 1, not the whole stream.
-    assert response.bytes_read == len(b'{"synthetic":"\xc3\xa9"}\n')
-    assert response.read_sizes
-    assert all(0 < size <= 129 for size in response.read_sizes)
-
-
-def test_nested_socket_timeout_does_not_use_dynamic_attribute_lookup():
-    url = "https://public.invalid/timeout-single-user"
-    timeouts = []
-
-    class Socket:
-        def settimeout(self, value):
-            timeouts.append(value)
-
-    class GuardedResponse(FakeResponse):
-        def __init__(self):
-            super().__init__(b'{"synthetic":true}', url=url)
-            object.__setattr__(self, "fp", SimpleNamespace(raw=SimpleNamespace(_sock=Socket())))
-
-        def __getattribute__(self, name):
-            if name in {"fp", "raw", "response", "_response"}:
-                raise AssertionError("arbitrary attribute traversal is forbidden")
-            return super().__getattribute__(name)
-
-    response = GuardedResponse()
-    assert (
-        HttpFetcher(opener=RecordingOpener(response)).fetch(url, timeout=5) == b'{"synthetic":true}'
-    )
-    assert len(timeouts) == 3
-    assert all(0 < value <= 5 for value in timeouts)
-
-
-@pytest.mark.parametrize("url", ["http://public.invalid/x", "file:///synthetic", "//host/x"])
-def test_http_fetcher_rejects_non_https_urls_before_transport(url):
-    opener = RecordingOpener(AssertionError("transport must not be called"))
-    with pytest.raises(AuditError):
-        HttpFetcher(opener=opener).fetch(url, max_bytes=10, timeout=1)
-    assert opener.calls == []
-
-
 def test_https_context_requires_tls13_and_certificate_validation():
     context = build_tls_context()
     assert context.minimum_version == ssl.TLSVersion.TLSv1_3
     assert context.maximum_version == ssl.TLSVersion.TLSv1_3
     assert context.verify_mode == ssl.CERT_REQUIRED
     assert context.check_hostname
-    assert NoRedirect().redirect_request(None, None, None, None, None, None) is None
-
-
-def test_redirect_and_non_200_fail_closed():
-    for error in (
-        urllib.error.HTTPError("https://public.invalid/x", 302, "redirect", {}, None),
-        urllib.error.HTTPError("https://public.invalid/x", 404, "missing", {}, None),
-    ):
-        with pytest.raises(AuditError):
-            HttpFetcher(opener=RecordingOpener(error)).fetch(
-                "https://public.invalid/x", max_bytes=10, timeout=1
-            )
-
-
-def test_http_fetcher_rejects_oversize_body_before_and_during_read():
-    url = "https://public.invalid/x"
-    declared = RecordingOpener(FakeResponse(b"123456", url=url, headers={"Content-Length": "6"}))
-    with pytest.raises(AuditError, match="byte limit"):
-        HttpFetcher(opener=declared).fetch(url, max_bytes=5, timeout=1)
-
-    streamed = RecordingOpener(FakeResponse(b"123456", url=url))
-    with pytest.raises(AuditError, match="byte limit"):
-        HttpFetcher(opener=streamed).fetch(url, max_bytes=5, timeout=1)
-
-
-def test_http_fetcher_enforces_total_deadline_before_every_read():
-    now = [0.0]
-    url = "https://public.invalid/deadline"
-    response = FakeResponse(b"bounded", url=url)
-
-    class AdvancingOpener(RecordingOpener):
-        def open(self, request, timeout):
-            result = super().open(request, timeout)
-            now[0] = 20.0
-            return result
-
-    fetcher = HttpFetcher(opener=AdvancingOpener(response), clock=lambda: now[0])
-    with pytest.raises(AuditError, match="deadline"):
-        fetcher.fetch(url, max_bytes=128, timeout=20)
-    assert response.bytes_read == 0
-
-
-@pytest.mark.parametrize("eof_time", [20.0, 20.000001])
-def test_http_fetcher_rejects_eof_at_or_after_total_deadline(eof_time):
-    now = [0.0]
-    url = "https://public.invalid/late-eof"
-    body = b'{"synthetic":"complete-before-eof"}'
-    response = LateEofResponse(body, url=url, now=now, eof_time=eof_time)
-    opener = RecordingOpener(response)
-    fetcher = HttpFetcher(opener=opener, clock=lambda: now[0])
-
-    with pytest.raises(AuditError, match="^overall capture deadline expired$"):
-        fetcher.fetch(url, max_bytes=128, timeout=20)
-
-    assert response.bytes_read == len(body)
-    assert response.read_sizes == [129, 94]
-    assert response.closed
-    assert opener.calls[0][1] == 20
-
-
-def test_http_fetcher_returns_body_when_eof_precedes_total_deadline():
-    now = [0.0]
-    url = "https://public.invalid/timely-eof"
-    body = b'{"synthetic":"complete-and-timely"}'
-    response = LateEofResponse(body, url=url, now=now, eof_time=19.999999)
-    opener = RecordingOpener(response)
-    fetcher = HttpFetcher(opener=opener, clock=lambda: now[0])
-
-    assert fetcher.fetch(url, max_bytes=128, timeout=20) == body
-    assert response.bytes_read == len(body)
-    assert response.read_sizes == [129, 94]
-    assert response.closed
-    assert opener.calls[0][1] == 20
-
-
-def test_default_redirect_handler_uses_real_http_error_method():
-    fetcher = HttpFetcher()
-    handlers = [handler for handler in fetcher._opener.handlers if isinstance(handler, NoRedirect)]
-    assert len(handlers) == 1
-    request = urllib.request.Request("https://public.invalid/start")
-    with pytest.raises(urllib.error.HTTPError) as caught:
-        handlers[0].http_error_302(
-            request,
-            io.BytesIO(b"redirect"),
-            302,
-            "Found",
-            {"Location": "https://public.invalid/next"},
-        )
-    assert caught.value.headers["Location"] == "https://public.invalid/next"
-
-
-def test_evidence_and_tls_leaf_come_from_one_validated_connection():
-    body = b'{"synthetic":"evidence"}\n'
-    connection = FakeTLSConnection(http_response(body), leaf=b"synthetic-leaf-of-this-connection")
-
-    (evidence, leaf), context, connector = capture_over(connection)
-
-    assert (evidence, leaf) == (body, b"synthetic-leaf-of-this-connection")
-    # One TCP connection, one SNI-validated TLS wrap of exactly that socket, and
-    # the evidence request written on that same TLS connection.
-    assert [address for address, _ in connector.calls] == [("llm.kubetee.ai", 443)]
-    assert context.wrapped == [(connector.sockets[0], "llm.kubetee.ai")]
-    assert connection.sent == [expected_evidence_request()]
-    assert b"Authorization" not in b"".join(connection.sent)
-    assert connection.closed
-
-
-@pytest.mark.parametrize(
-    ("connection", "error"),
-    [
-        (FakeTLSConnection(http_response(b"{}"), version="TLSv1.2"), "TLS 1.3"),
-        (FakeTLSConnection(http_response(b"{}"), leaf=None), "TLS leaf"),
-        (FakeTLSConnection(http_response(b"{}"), leaf=b""), "TLS leaf"),
-        (FakeTLSConnection(http_response(b"{}"), leaf=b"x" * 65), "TLS leaf"),
-    ],
-)
-def test_same_connection_capture_sends_nothing_on_an_unacceptable_tls_session(connection, error):
-    with pytest.raises(AuditError, match=error):
-        capture_over(connection, leaf_max_bytes=64)
-    assert connection.sent == []
-
-
-def test_same_connection_certificate_errors_have_no_fallback_or_secret_echo():
-    secret = "https://user:secret@example.invalid/"
-    connector = RecordingConnector()
-    with pytest.raises(AuditError) as caught:
-        capture_over(ssl.SSLCertVerificationError(secret), connector=connector)
-    assert secret not in str(caught.value)
-    assert len(connector.calls) == 1
-
-
-@pytest.mark.parametrize(
-    ("response", "error"),
-    [
-        (
-            http_response(b"", status="302 Found", headers={"Location": "https://x.invalid/"}),
-            "HTTP 302",
-        ),
-        (http_response(b"missing", status="404 Not Found"), "HTTP 404"),
-        (http_response(b"123456"), "byte limit"),
-        (http_response(b"123456", headers={"Content-Length": None}), "byte limit"),
-        (http_response(b"1", headers={"Content-Length": "invalid"}), "Content-Length"),
-        (b"NOT-HTTP\r\n\r\n", "same-connection evidence capture failed"),
-    ],
-)
-def test_same_connection_evidence_response_fails_closed(response, error):
-    with pytest.raises(AuditError, match=error):
-        capture_over(FakeTLSConnection(response), max_bytes=5)
-
-
-@pytest.mark.parametrize("eof_time", [20.0, 20.000001])
-def test_same_connection_capture_rejects_eof_at_or_after_total_deadline(eof_time):
-    now = [0.0]
-    body = b'{"synthetic":"complete-before-eof"}'
-    connection = FakeTLSConnection(
-        http_response(body, headers={"Content-Length": None}),
-        on_eof=lambda: now.__setitem__(0, eof_time),
-    )
-    with pytest.raises(AuditError, match="^overall capture deadline expired$"):
-        capture_over(connection, deadline=audit.Deadline(20, clock=lambda: now[0]))
-    assert connection.sent == [expected_evidence_request()]
-
-
-def test_same_connection_capture_returns_body_when_eof_precedes_total_deadline():
-    now = [0.0]
-    body = b'{"synthetic":"complete-and-timely"}'
-    connection = FakeTLSConnection(
-        http_response(body, headers={"Content-Length": None}),
-        on_eof=lambda: now.__setitem__(0, 19.999999),
-    )
-    (evidence, leaf), _, _ = capture_over(
-        connection, deadline=audit.Deadline(20, clock=lambda: now[0])
-    )
-    assert (evidence, leaf) == (body, connection.leaf)
-    assert connection.timeouts and all(0 < value <= 20 for value in connection.timeouts)
-
-
-def test_same_connection_capture_rejects_invalid_nonce_before_connecting():
-    connector = RecordingConnector()
-    with pytest.raises(AuditError, match="nonce"):
-        audit.fetch_evidence_with_leaf(
-            "A1" * 32,
-            deadline=audit.Deadline(4),
-            context=RecordingTLSContext([]),
-            connection_factory=connector,
-        )
-    assert connector.calls == []
 
 
 class SameConnection:
@@ -623,36 +205,6 @@ def test_collection_writes_exact_files_and_sha256_size_manifest(tmp_path):
     assert json.loads((output / "request.json").read_text())["nonce"] == FRESH
     assert {call[0] for call in fetcher.calls} == set(bodies)
     assert capture.calls == [FRESH]
-
-
-@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
-def test_collect_takes_evidence_and_tls_leaf_from_one_connection(tmp_path, monkeypatch):
-    # Production default path: only the socket factory and TLS context are
-    # substituted, so collect must read both files from one llm.kubetee.ai
-    # connection and never open a second handshake for the leaf.
-    body = b'{"synthetic":"evidence"}\n'
-    connection = FakeTLSConnection(http_response(body), leaf=b"synthetic-leaf-of-evidence")
-    context = RecordingTLSContext([connection])
-    connector = RecordingConnector()
-    monkeypatch.setattr(audit, "build_tls_context", lambda: context)
-    monkeypatch.setattr(audit.socket, "create_connection", connector)
-    fetcher = FakeFetcher({REFERENCE_URL: b"{}", REGISTRY_URL: b"{}"})
-    output = tmp_path / "capture"
-
-    collect(output, nonce=FRESH, fetcher=fetcher)
-
-    assert (output / "evidence.json").read_bytes() == body
-    assert (output / "tls_leaf.der").read_bytes() == b"synthetic-leaf-of-evidence"
-    assert [address for address, _ in connector.calls] == [("llm.kubetee.ai", 443)]
-    assert context.wrapped == [(connector.sockets[0], "llm.kubetee.ai")]
-    assert connection.sent == [expected_evidence_request()]
-    assert {call[0] for call in fetcher.calls} == {REFERENCE_URL, REGISTRY_URL}
-    request = json.loads((output / "request.json").read_text())
-    assert request["evidence_url"] == EVIDENCE_URL
-    assert request["network"] == (
-        "evidence GET and TLS leaf on one validated TLS 1.3 connection; "
-        "reference and registry over validated HTTPS"
-    )
 
 
 def test_collection_rejects_explicit_empty_nonce_before_transport(tmp_path):
@@ -1014,6 +566,10 @@ def test_cli_verifier_report_cannot_bypass_byte_cap(tmp_path, capsys):
         str(inputs / "reference.json"),
         "--registry",
         str(inputs / "registry.json"),
+        "--tls-leaf",
+        str(inputs / "tls_leaf.der"),
+        "--manifest",
+        str(inputs / "manifest.json"),
         "--report",
         str(report),
     ]
@@ -1038,6 +594,10 @@ def test_cli_init_query_verdict_and_accept_lifecycle(tmp_path, capsys):
         str(inputs / "reference.json"),
         "--registry",
         str(inputs / "registry.json"),
+        "--tls-leaf",
+        str(inputs / "tls_leaf.der"),
+        "--manifest",
+        str(inputs / "manifest.json"),
         "--report",
         str(inputs / "verdict.txt"),
         "--now",
@@ -1049,6 +609,174 @@ def test_cli_init_query_verdict_and_accept_lifecycle(tmp_path, capsys):
     assert "ACCEPT accepted_entries=1 max_registry_version=7" in capsys.readouterr().out
     assert main(["state", str(state), "--revision"]) == 0
     assert capsys.readouterr().out.strip() == "7"
+
+
+SYNTHETIC_LEAF = b"synthetic-der-leaf-of-the-evidence-connection"
+SUBSTITUTED_LEAF = b"synthetic-der-leaf-of-another-handshake"
+CAPTURE_FILES = ("evidence.json", "reference.json", "registry.json", "request.json", "tls_leaf.der")
+
+
+def collected_capture(root, *, nonce=FRESH, registry_version=7):
+    """Write a capture through the real collect(); one connection gave evidence and leaf."""
+
+    evidence = make_evidence()
+    evidence["nonce"] = nonce
+    bodies = {
+        REFERENCE_URL: json.dumps({"synthetic": "reference"}).encode(),
+        REGISTRY_URL: json.dumps(
+            {"version": registry_version, "synthetic": "signed-by-verifier"}
+        ).encode(),
+    }
+    collect(
+        root,
+        nonce=nonce,
+        fetcher=FakeFetcher(bodies),
+        evidence_capturer=same_connection(json.dumps(evidence).encode(), SYNTHETIC_LEAF),
+    )
+    (root / "verdict.txt").write_text(healthy_report(), encoding="utf-8")
+
+
+def cli_inputs(root, *, tls_leaf=None):
+    paths = accept_paths(root, tls_leaf=tls_leaf)
+    return [
+        *("--request", str(paths["request_path"])),
+        *("--evidence", str(paths["evidence_path"])),
+        *("--reference", str(paths["reference_path"])),
+        *("--registry", str(paths["registry_path"])),
+        *("--tls-leaf", str(paths["tls_leaf_path"])),
+        *("--manifest", str(paths["manifest_path"])),
+        *("--report", str(paths["report_path"])),
+        *("--now", "2026-11-30T12:00:00Z"),
+    ]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+def test_cli_verdict_and_accept_bind_the_leaf_collected_with_the_evidence(tmp_path, capsys):
+    capture = tmp_path / "capture"
+    collected_capture(capture)
+    substituted = tmp_path / "leaf-from-another-handshake.der"
+    substituted.write_bytes(SUBSTITUTED_LEAF)
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    state = private / "state.json"
+    assert main(["init-state", str(state), "--registry", str(capture / "registry.json")]) == 0
+    capsys.readouterr()
+    before = state.read_bytes()
+
+    # tls-key-custody covers whichever leaf the verifier read; only the leaf that
+    # collect stored with this evidence may be bound to the capture.
+    for command in (["verdict"], ["accept", str(state)]):
+        assert main([*command, *cli_inputs(capture, tls_leaf=substituted)]) == 2
+        captured = capsys.readouterr()
+        assert captured.err == "error: tls_leaf.der does not match the capture manifest\n"
+        assert captured.out == ""
+    assert state.read_bytes() == before
+
+    assert main(["verdict", *cli_inputs(capture)]) == 0
+    assert main(["accept", str(state), *cli_inputs(capture)]) == 0
+    entry = audit.load_state(state)["accepted"][0]
+    assert entry["tls_leaf_sha256"] == "sha256:" + hashlib.sha256(SYNTHETIC_LEAF).hexdigest()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+@pytest.mark.parametrize("name", CAPTURE_FILES)
+def test_bound_inputs_reject_any_capture_file_that_differs_from_its_manifest_entry(tmp_path, name):
+    capture = tmp_path / "capture"
+    collected_capture(capture)
+    changed = capture / name
+    # A trailing space keeps every JSON document valid, so only the binding can fail.
+    changed.write_bytes(changed.read_bytes() + b" ")
+
+    with pytest.raises(
+        AuditError, match=f"^{re.escape(name)} does not match the capture manifest$"
+    ):
+        audit.verify_audit_inputs(**accept_paths(capture), now=NOW)
+
+
+def _entry(manifest, name):
+    return next(entry for entry in manifest["files"] if entry["path"] == name)
+
+
+MANIFEST_DAMAGE = {
+    "unknown-schema": lambda manifest: manifest.update(schema="kubetee.public-snp-capture/0"),
+    "extra-top-level-field": lambda manifest: manifest.update(synthetic=True),
+    "missing-note": lambda manifest: manifest.pop("note"),
+    "changed-note": lambda manifest: manifest.update(note="synthetic"),
+    "files-not-a-list": lambda manifest: manifest.update(files={}),
+    "missing-leaf-entry": lambda manifest: manifest["files"].remove(
+        _entry(manifest, "tls_leaf.der")
+    ),
+    "duplicate-entry": lambda manifest: manifest["files"].append(dict(manifest["files"][0])),
+    "unknown-entry": lambda manifest: manifest["files"].append(
+        {"path": "synthetic.bin", "size": 0, "sha256": "00" * 32}
+    ),
+    "extra-entry-field": lambda manifest: _entry(manifest, "tls_leaf.der").update(note="x"),
+    "string-size": lambda manifest: _entry(manifest, "tls_leaf.der").update(
+        size=str(len(SYNTHETIC_LEAF))
+    ),
+    "wrong-size": lambda manifest: _entry(manifest, "tls_leaf.der").update(
+        size=len(SYNTHETIC_LEAF) + 1
+    ),
+    "uppercase-digest": lambda manifest: _entry(manifest, "tls_leaf.der").update(
+        sha256=hashlib.sha256(SYNTHETIC_LEAF).hexdigest().upper()
+    ),
+}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+@pytest.mark.parametrize("damage", MANIFEST_DAMAGE)
+def test_bound_inputs_require_the_exact_collect_manifest(tmp_path, damage):
+    capture = tmp_path / "capture"
+    collected_capture(capture)
+    manifest = json.loads((capture / "manifest.json").read_text())
+    MANIFEST_DAMAGE[damage](manifest)
+    (capture / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(AuditError, match="capture manifest"):
+        audit.verify_audit_inputs(**accept_paths(capture), now=NOW)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+def test_accept_records_the_bound_tls_leaf_digest(tmp_path):
+    capture = tmp_path / "capture"
+    collected_capture(capture)
+    state = tmp_path / "state.json"
+    audit.init_state(state, {"version": 0})
+
+    entry = audit.accept_audit(state, **accept_paths(capture), now=NOW)["accepted"][0]
+
+    assert set(entry) == {
+        "accepted_at",
+        "nonce",
+        "registry_version",
+        "request_sha256",
+        "evidence_sha256",
+        "reference_sha256",
+        "registry_sha256",
+        "tls_leaf_sha256",
+        "report_sha256",
+    }
+    for name, field in (("tls_leaf.der", "tls_leaf_sha256"), ("evidence.json", "evidence_sha256")):
+        assert entry[field] == "sha256:" + hashlib.sha256((capture / name).read_bytes()).hexdigest()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+def test_state_without_tls_leaf_digests_is_rejected(tmp_path):
+    capture = tmp_path / "capture"
+    collected_capture(capture)
+    state = tmp_path / "state.json"
+    audit.init_state(state, {"version": 0})
+    audit.accept_audit(state, **accept_paths(capture), now=NOW)
+    document = json.loads(state.read_text())
+    previous = dict(document, schema="kubetee.public-snp-state/1")
+    state.write_text(json.dumps(previous), encoding="utf-8")
+    with pytest.raises(AuditError, match="schema"):
+        audit.load_state(state)
+
+    del document["accepted"][0]["tls_leaf_sha256"]
+    state.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(AuditError, match="production schema"):
+        audit.load_state(state)
 
 
 def test_guard_accepts_exact_snp_v2_shape_and_aware_future_expiry():
@@ -1174,6 +902,64 @@ def test_guard_requires_reference_documents_to_be_json_objects(kind):
 
 def test_verdict_checker_accepts_complete_report_after_successful_guard():
     assert check_absent(healthy_report(), no_tdx_guard_passed=True) == set(REQUIRED_CHECKS)
+
+
+CURRENT_TUPLE_PASS = "PASS reference-measurement launch_measurement+host_data+report_version"
+# Verifier #9 (in the pinned range): a report admitted through one signed
+# release_measurements entry names that entry's image. Synthetic image digest.
+RELEASE_ENTRY_PASS = (
+    "PASS reference-measurement signed release entry "
+    "ghcr.io/kubetee-ai/litellm-database:synthetic-release@sha256:" + "0" * 63 + "1"
+    " launch_measurement+host_data+report_version"
+)
+
+
+def pinned_verifier_report(reference_measurement):
+    """A healthy SNP report in the exact line order and wording of the pinned verify()."""
+
+    lines = [
+        "PASS protocol-label report_data_input = kubetee.attestation.v2",
+        "PASS amd-chain ark->ask->vcek + report-signature",
+        "SKIP trustee-ear optional appraisal absent",
+        "PASS request-binding report_data = SHA-384(tag||framed(pkix,nonce,context))||16-zeros",
+        "PASS deployment-config sha384(initdata_toml) binds SNP host_data and any TDX mrconfigid",
+        "PASS reference-signature ed25519",
+        reference_measurement,
+        "PASS snp-machine-identity chip_id allowlisted chip_id=" + "00" * 63 + "01",
+        "PASS registry-anti-rollback chain-links revision 7 transition "
+        + "ab" * 32
+        + " floor Some(7)",
+        "SKIP registry-match (no TDX backend relay in this SNP envelope)",
+        "PASS key-possession spki-pin+ecdsa-p256-over-quote-report-data",
+        TLS_KEY_CUSTODY_PASS,
+        "VERDICT PASS",
+        "keyset_digest sha256:" + "cd" * 32,
+    ]
+    return "\n".join(lines) + "\n"
+
+
+@pytest.mark.parametrize(
+    "reference_measurement",
+    [CURRENT_TUPLE_PASS, RELEASE_ENTRY_PASS],
+    ids=["current-tuple", "signed-release-entry"],
+)
+def test_pinned_verifier_report_shapes_cover_every_required_check(reference_measurement):
+    report = pinned_verifier_report(reference_measurement)
+    assert check_absent(report) == set(REQUIRED_CHECKS)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+def test_report_admitted_by_a_signed_release_entry_is_accepted_and_bound(tmp_path):
+    inputs = tmp_path / "inputs"
+    write_audit_inputs(inputs)
+    report = pinned_verifier_report(RELEASE_ENTRY_PASS)
+    (inputs / "verdict.txt").write_text(report, encoding="utf-8")
+    state = tmp_path / "state.json"
+    audit.init_state(state, {"version": 0})
+
+    entry = audit.accept_audit(state, **accept_paths(inputs), now=NOW)["accepted"][0]
+
+    assert entry["report_sha256"] == "sha256:" + hashlib.sha256(report.encode()).hexdigest()
 
 
 def present_ear_report():
@@ -1422,19 +1208,38 @@ def write_audit_inputs(root, *, nonce=FRESH, registry_version=7, present_ear=Fal
     }
     for name, document in documents.items():
         (root / name).write_text(json.dumps(document), encoding="utf-8")
+    (root / "tls_leaf.der").write_bytes(SYNTHETIC_LEAF)
+    write_capture_manifest(root)
     report = present_ear_report() if present_ear else healthy_report()
     (root / "verdict.txt").write_text(report, encoding="utf-8")
     return documents
 
 
-def accept_paths(root):
+def accept_paths(root, *, tls_leaf=None):
     return {
         "request_path": root / "request.json",
         "evidence_path": root / "evidence.json",
         "reference_path": root / "reference.json",
         "registry_path": root / "registry.json",
+        "tls_leaf_path": tls_leaf or root / "tls_leaf.der",
+        "manifest_path": root / "manifest.json",
         "report_path": root / "verdict.txt",
     }
+
+
+def write_capture_manifest(root):
+    """Write the manifest collect writes, for the capture files now in root."""
+
+    files = []
+    for name in CAPTURE_FILES:
+        body = (root / name).read_bytes()
+        files.append({"path": name, "size": len(body), "sha256": hashlib.sha256(body).hexdigest()})
+    manifest = {
+        "schema": "kubetee.public-snp-capture/1",
+        "files": files,
+        "note": "manifest.json is excluded from its own file list",
+    }
+    (root / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
 
 
 def _controlled_accept_worker(
@@ -1771,6 +1576,7 @@ def test_bound_input_check_compares_envelope_nonce_with_the_callers_request(tmp_
     before = state.read_bytes()
     replayed = dict(documents["evidence.json"], nonce=PREVIOUS)
     (inputs / "evidence.json").write_text(json.dumps(replayed), encoding="utf-8")
+    write_capture_manifest(inputs)
     with pytest.raises(AuditError, match="nonce must be exactly"):
         audit.verify_audit_inputs(**accept_paths(inputs), now=NOW)
     with pytest.raises(AuditError, match="nonce must be exactly"):
@@ -1795,6 +1601,7 @@ def test_state_downgrade_and_missing_or_invalid_registry_versions_reject(tmp_pat
         else:
             registry["version"] = version
         (inputs / "registry.json").write_text(json.dumps(registry), encoding="utf-8")
+        write_capture_manifest(inputs)
         with pytest.raises(AuditError):
             audit.accept_audit(state, **accept_paths(inputs), now=NOW)
         assert state.read_bytes() == before
@@ -2105,3 +1912,57 @@ def test_instructions_take_the_tls_leaf_from_the_evidence_connection():
         "The verifier takes no caller nonce: it binds the envelope's own `nonce` into the "
         "quote. `guard`, `verdict` and `accept` compare that nonce with yours" in runbook
     )
+
+
+def test_instructions_disclose_release_entry_admission_and_the_keyset_bound_context():
+    package = SCRIPT_DIR.parent
+    runbook = (package / "references" / "verification-runbook.md").read_text()
+    runbook_words = " ".join(runbook.split())
+    skill_words = " ".join((package / "SKILL.md").read_text().split())
+    shape = (
+        "PASS reference-measurement signed release entry <image_ref> "
+        "launch_measurement+host_data+report_version"
+    )
+    assert f"```text\n{CURRENT_TUPLE_PASS}\n```" in runbook
+    assert f"```text\n{shape}\n```" in runbook
+    for words in (runbook_words, skill_words):
+        assert "`release_measurements`" in words
+        assert "staging and both generations of a production rollout" in words
+        assert "a PASS can come from any signed release entry, not only" in words
+        assert "`llm.kubetee.ai/tls-possession/<keyset_digest>`" in words
+    assert f"`{shape}`" in skill_words
+
+
+def test_instructions_state_the_bounded_transport_contract():
+    package = SCRIPT_DIR.parent
+    runbook = " ".join((package / "references" / "verification-runbook.md").read_text().split())
+    skill = " ".join((package / "SKILL.md").read_text().split())
+    for words in (runbook, skill):
+        assert "Name resolution, every connect attempt, the TLS handshake and every read" in words
+        assert "`Transfer-Encoding`" in words
+        assert "close_notify" in words
+    assert "at most 100 header fields in at most 64 KiB" in runbook
+    assert "checked against the cap as soon as the header section ends" in runbook
+    assert "A body shorter than its `Content-Length`" in runbook
+    assert "only a non-200 status code is echoed" in runbook
+
+
+def test_instructions_bind_the_collected_leaf_in_verdict_and_accept():
+    package = SCRIPT_DIR.parent
+    runbook = (package / "references" / "verification-runbook.md").read_text()
+    helper_blocks = [
+        block
+        for block in re.findall(r"```sh\n(.*?)```", runbook, flags=re.DOTALL)
+        if "attestation_audit.py verdict" in block or "attestation_audit.py accept" in block
+    ]
+    assert len(helper_blocks) == 2
+    for block in helper_blocks:
+        words = block.split()
+        assert "--tls-leaf" in words and "--manifest" in words
+        assert words[words.index("--tls-leaf") + 1] == '"$RUN/tls_leaf.der"'
+        assert words[words.index("--manifest") + 1] == '"$RUN/manifest.json"'
+    runbook_words = " ".join(runbook.split())
+    skill_words = " ".join((package / "SKILL.md").read_text().split())
+    for words in (runbook_words, skill_words):
+        assert "the exact size and SHA-256 that `collect` recorded" in words
+        assert "`tls_leaf_sha256`" in words
