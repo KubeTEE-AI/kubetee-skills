@@ -2525,9 +2525,10 @@ def test_instructions_bind_the_collected_leaf_in_verdict_and_accept():
             "the leaf the verifier checked is the one from the evidence connection",
             "a leaf from any other handshake is rejected",
             "is the same `tls_leaf.der` the verifier read",
+            "A leaf that is not a DER X.509 certificate is rejected",
         ):
             assert overclaim not in words
-    assert "A leaf that is not a DER X.509 certificate is rejected." in runbook_words
+    assert LEAF_STRUCTURE_SENTENCE in runbook_words
 
 
 STORED_LEAF_SENTENCE = (
@@ -2542,6 +2543,11 @@ LEAF_KEY_SENTENCE = (
 SAME_LEAF_SENTENCE = (
     "The helper cannot see which leaf the verifier read, so give the verifier that same "
     "`$RUN/tls_leaf.der`"
+)
+LEAF_STRUCTURE_SENTENCE = (
+    "The helper reads that key from the leaf's DER structure and rejects a leaf it cannot "
+    "read the key from. It does not validate the certificate again: `collect` did that on "
+    "the TLS connection."
 )
 
 

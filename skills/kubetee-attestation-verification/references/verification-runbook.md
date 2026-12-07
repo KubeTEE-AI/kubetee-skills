@@ -384,8 +384,10 @@ stored leaf is the one `collect` captured on the evidence connection.
 quote-bound key in the evidence: the SHA-256 of its SubjectPublicKeyInfo must
 equal both the SHA-256 of the key in the evidence's report-data statement
 (`pkix_pubkey_b64url`, which the verifier checks against the quote) and the
-keyset's `spki_sha256` for `llm.kubetee.ai`. A leaf that is not a DER X.509
-certificate is rejected. The helper cannot see which leaf the verifier read,
+keyset's `spki_sha256` for `llm.kubetee.ai`. The helper reads that key from
+the leaf's DER structure and rejects a leaf it cannot read the key from. It
+does not validate the certificate again: `collect` did that on the TLS
+connection. The helper cannot see which leaf the verifier read,
 so give the verifier that same `$RUN/tls_leaf.der`, as in step 7. The
 manifest is local bookkeeping, not authentication: it ties the files of one
 capture together.
