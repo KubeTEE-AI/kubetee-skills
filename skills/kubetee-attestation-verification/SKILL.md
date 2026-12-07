@@ -89,7 +89,9 @@ Run from this skill directory and invoke every runbook command with `terminal`.
    `init-state` against the selected registry. It creates an empty accepted
    nonce history and an operator-selected registry floor; it is not a historical
    accepted-audit guarantee. Later runs reuse the existing state and do not call
-   bootstrap again.
+   bootstrap again. If you used version 0.2.0, carry its state forward with
+   `init-state --previous-state` instead (runbook step 4): it keeps the old
+   floor and accepted nonces and refuses a registry older than that floor.
 4. **Guard the exact inputs.** Run `guard` with the nonce stored in the capture
    request. `INPUT-GUARD PASS` is structural only: nonce, v2 labels,
    SNP/runtime/schema, no recognized relay aliases, strict duplicate-free JSON,
@@ -103,8 +105,11 @@ Run from this skill directory and invoke every runbook command with `terminal`.
 6. **Check and accept the same result.** Run bound-input `verdict` for a
    report-only check, then `accept` with the identical inputs after exit 0.
    Both also take collect's `tls_leaf.der` and `manifest.json` and require
-   every bound file to have the exact size and SHA-256 that `collect` recorded,
-   so the stored leaf is the one `collect` captured on the evidence connection.
+   every bound file (request, evidence, reference, registry and leaf) to have
+   the exact size and SHA-256 that `collect` recorded, so the stored leaf is
+   the one `collect` captured on the evidence connection. The manifest is
+   local bookkeeping, not authentication: it ties the files of one capture
+   together.
    `verdict` and `accept` also require that leaf's public key to be the
    quote-bound key in the evidence: the SHA-256 of its SubjectPublicKeyInfo
    must equal both the SHA-256 of the key in the evidence's report-data
@@ -143,9 +148,10 @@ appraisal; the pinned verifier is the authority.
   rotates or decreases. Replay detection is therefore bounded to retained
   nonces; always generate a fresh nonce rather than intentionally recycling an
   evicted one.
-- Bootstrap has no accepted entries. Missing state, retained-nonce replay,
-  downgrade, malformed history/timestamps, and invalid or missing registry
-  versions reject without deriving acceptance from a failed report.
+- Bootstrap has no accepted entries except those it carries from a 0.2.0
+  state. Missing state, retained-nonce replay, downgrade, malformed
+  history/timestamps, and invalid or missing registry versions reject without
+  deriving acceptance from a failed report.
 - Capture files are individually exclusive, not an atomic multi-file
   generation. SIGKILL or power loss can leave a partial file set or temporary
   state artifact; no claim of atomic multi-file visibility is made. Do not
@@ -159,9 +165,9 @@ Version 0.3.0 pins verifier `77bb4b5`, requires its `tls-key-custody` check
 evidence. The pin also brings two verifier rules the helper does not check
 itself: SNP release membership and keyset-bound v2 contexts (next section).
 `verdict` and `accept` now also take the collected leaf and manifest, and
-accepted entries record `tls_leaf_sha256` in state schema
-`kubetee.public-snp-state/2`. A 0.2.0 state is rejected, so bootstrap a new
-one.
+entries that `accept` adds record `tls_leaf_sha256` in state schema
+`kubetee.public-snp-state/2`. A 0.2.0 state is rejected; carry it forward as
+procedure step 3 says.
 
 ## What a complete PASS does and does not prove
 

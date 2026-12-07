@@ -956,6 +956,21 @@ def test_reader_never_receives_more_than_max_bytes_plus_one_body_bytes(segmented
     assert max(connection.sizes) <= audit.RECEIVE_MAX_BYTES
 
 
+def test_the_receive_that_ends_the_head_on_its_final_lf_carries_no_more_than_the_cap_allows(
+    segmented,
+):
+    # The final LF of the CRLF CRLF arrives at the start of a receive, followed
+    # by a flood: that one receive may carry only the LF and max_bytes + 1 body
+    # bytes, because the body reader never gets to bound it.
+    head = b"HTTP/1.1 200 OK"
+    connection = segmented([head + b"\r\n\r", b"\n" + FLOOD])
+
+    with pytest.raises(audit.AuditError, match="^public response exceeds the 64-byte limit$"):
+        read_over(connection, max_bytes=64)
+
+    assert connection.received - len(head) - len(b"\r\n\r\n") == 64 + 1
+
+
 def test_reader_never_receives_past_the_declared_content_length(segmented):
     head = b"HTTP/1.1 200 OK\r\nContent-Length: 64\r\n\r\n"
     connection = segmented([head + b"b" * 64 + FLOOD])

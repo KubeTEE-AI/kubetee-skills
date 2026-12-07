@@ -39,6 +39,8 @@ TLS_LEAF_MAX_BYTES = 1024 * 1024
 STATE_MAX_BYTES = 256 * 1024
 STATE_NONCE_CAP = 32
 STATE_SCHEMA = "kubetee.public-snp-state/2"
+# The 0.2.0 helper's state, which init-state --previous-state carries forward.
+PREVIOUS_STATE_SCHEMA = "kubetee.public-snp-state/1"
 CAPTURE_SCHEMA = "kubetee.public-snp-capture/1"
 CAPTURE_NOTE = "manifest.json is excluded from its own file list"
 CAPTURE_FILES = (
@@ -1067,14 +1069,18 @@ def _registry_version(registry: Any) -> int:
     return version
 
 
-def _validate_state(state: Any, *, nonce_cap: int = STATE_NONCE_CAP) -> dict[str, Any]:
+def _validate_state(
+    state: Any, *, nonce_cap: int = STATE_NONCE_CAP, schema: str = STATE_SCHEMA
+) -> dict[str, Any]:
+    """Validate audit state; PREVIOUS_STATE_SCHEMA is checked exactly as 0.2.0 checked it."""
+
     if not isinstance(state, dict) or set(state) != {
         "schema",
         "max_registry_version",
         "accepted",
     }:
         raise AuditError("audit state must exactly match the production state schema")
-    if state.get("schema") != STATE_SCHEMA:
+    if state.get("schema") != schema:
         raise AuditError("audit state schema is missing or unsupported")
     maximum = state["max_registry_version"]
     if type(maximum) is not int or not 0 <= maximum <= 2**64 - 1:
@@ -1090,12 +1096,15 @@ def _validate_state(state: Any, *, nonce_cap: int = STATE_NONCE_CAP) -> dict[str
         "evidence_sha256",
         "reference_sha256",
         "registry_sha256",
-        "tls_leaf_sha256",
         "report_sha256",
     }
+    if schema == STATE_SCHEMA:
+        # The 0.2.0 schema bound no TLS leaf.
+        expected_fields.add("tls_leaf_sha256")
     seen: set[str] = set()
     previous_time: datetime | None = None
     previous_version = -1
+    leaf_bound = False
     for entry in accepted:
         if not isinstance(entry, dict) or set(entry) != expected_fields:
             raise AuditError("accepted state entry must exactly match the production schema")
@@ -1116,8 +1125,12 @@ def _validate_state(state: Any, *, nonce_cap: int = STATE_NONCE_CAP) -> dict[str
         previous_time = accepted_at
         for field in expected_fields - {"accepted_at", "nonce", "registry_version"}:
             value = entry[field]
+            # Entries carried from a 0.2.0 state bound no leaf and precede every other.
+            if field == "tls_leaf_sha256" and value is None and not leaf_bound:
+                continue
             if not isinstance(value, str) or re.fullmatch(r"sha256:[0-9a-f]{64}", value) is None:
                 raise AuditError(f"accepted {field} must be a SHA-256 digest")
+        leaf_bound = leaf_bound or entry.get("tls_leaf_sha256") is not None
     return state
 
 
@@ -1285,6 +1298,62 @@ def init_state(
     _validate_state(state)
     _write_state_atomic(state_path, state, replace=False, stream_factory=stream_factory)
     return state
+
+
+def _load_previous_state(path: str | Path) -> dict[str, Any]:
+    """Read a 0.2.0 state file under the state-file rules; validate it as 0.2.0 did.
+
+    Every error is fixed and echoes no file content.
+    """
+
+    try:
+        text = _read_bounded_text(path, STATE_MAX_BYTES, private=True)
+    except AuditError as exc:
+        raise AuditError(f"cannot use previous state: {exc}") from exc
+    try:
+        document = _json_object(text, "previous state")
+    except AuditError:
+        # The strict parser's own messages can echo a duplicated key.
+        raise AuditError(
+            "cannot use previous state: it is not strict duplicate-free JSON"
+        ) from None
+    try:
+        return _validate_state(document, schema=PREVIOUS_STATE_SCHEMA)
+    except AuditError as exc:
+        raise AuditError(f"cannot use previous state: {exc}") from exc
+
+
+def init_state_from_previous(
+    state_path: str | Path,
+    registry: Any,
+    previous_state_path: str | Path,
+    *,
+    stream_factory: Callable[[int, str], Any] = _capture_stream,
+) -> tuple[dict[str, Any], int]:
+    """Bootstrap state that carries a 0.2.0 state's registry floor and accepted nonces.
+
+    A registry older than the old floor is refused, so a rollback served at
+    upgrade time cannot become the new floor. The old entries keep their nonces
+    for accept's replay check; 0.2.0 bound no TLS leaf, so their
+    tls_leaf_sha256 is null. The old file is only read, and the new state is
+    created only where none exists. Returns the new state and the old floor.
+    """
+
+    if os.path.normpath(os.fspath(previous_state_path)) == os.path.normpath(os.fspath(state_path)):
+        raise AuditError("previous state must be a different file from the new state")
+    previous = _load_previous_state(previous_state_path)
+    floor = previous["max_registry_version"]
+    version = _registry_version(registry)
+    if version < floor:
+        raise AuditError("signed registry version is below the previous state's registry floor")
+    state = {
+        "schema": STATE_SCHEMA,
+        "max_registry_version": max(version, floor),
+        "accepted": [dict(entry, tls_leaf_sha256=None) for entry in previous["accepted"]],
+    }
+    _validate_state(state)
+    _write_state_atomic(state_path, state, replace=False, stream_factory=stream_factory)
+    return state, floor
 
 
 def load_state(state_path: str | Path) -> dict[str, Any]:
@@ -1689,6 +1758,11 @@ def _argument_parser() -> argparse.ArgumentParser:
     initialize = commands.add_parser("init-state", help="bootstrap an operator registry floor")
     initialize.add_argument("state", type=Path)
     initialize.add_argument("--registry", type=Path, required=True)
+    initialize.add_argument(
+        "--previous-state",
+        type=Path,
+        help="a 0.2.0 state file whose registry floor and accepted nonces to carry forward",
+    )
 
     query = commands.add_parser("state", help="read-only accepted-state summary")
     query.add_argument("state", type=Path)
@@ -1739,12 +1813,26 @@ def main(argv: list[str] | None = None) -> int:
             )
             print("INPUT-GUARD PASS structure only; signatures and attestation are NOT verified")
         elif arguments.command == "init-state":
-            initialized = init_state(arguments.state, load_json(arguments.registry))
-            print(
-                "STATE-INIT "
-                f"max_registry_version={initialized['max_registry_version']} "
-                "accepted_entries=0; bootstrap is not an accepted attestation"
-            )
+            registry = load_json(arguments.registry)
+            if arguments.previous_state is None:
+                initialized = init_state(arguments.state, registry)
+                print(
+                    "STATE-INIT "
+                    f"max_registry_version={initialized['max_registry_version']} "
+                    "accepted_entries=0; bootstrap is not an accepted attestation"
+                )
+            else:
+                initialized, previous_floor = init_state_from_previous(
+                    arguments.state, registry, arguments.previous_state
+                )
+                # Counts and floors only: never a nonce or other state content.
+                print(
+                    "STATE-INIT "
+                    f"max_registry_version={initialized['max_registry_version']} "
+                    f"accepted_entries={len(initialized['accepted'])} "
+                    f"previous_max_registry_version={previous_floor} carried; "
+                    "bootstrap is not an accepted attestation"
+                )
         elif arguments.command == "state":
             current = load_state(arguments.state)
             if arguments.revision:

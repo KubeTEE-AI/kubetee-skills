@@ -14,9 +14,9 @@ Version 0.3.0 pins verifier `77bb4b5`, requires `tls-key-custody`, and has
 `collect` read the TLS leaf from the connection that fetched the evidence.
 The pin also admits SNP reports by signed release membership and requires
 keyset-bound v2 contexts (step 8). `verdict` and `accept` take the collected
-leaf and manifest, and accepted state records the leaf digest in schema
-`kubetee.public-snp-state/2`. Bootstrap new state rather than reuse a 0.2.0
-one, which is rejected.
+leaf and manifest, and `accept` records the leaf digest in state schema
+`kubetee.public-snp-state/2`. A 0.2.0 state is rejected; carry it forward as
+step 4 describes.
 
 ## 1. Obtain and build the reviewed source pin
 
@@ -221,6 +221,57 @@ created one is empty. It is private transaction bookkeeping, not a capture or
 acceptance evidence, and remains in place after success or failure. Do not
 remove it while another acceptance might hold or await its lock.
 
+### Upgrading from 0.2.0
+
+A 0.2.0 state (schema `kubetee.public-snp-state/1`) is rejected. Do not
+bootstrap a fresh one in its place: its floor would come from whatever registry
+is served at that moment, so a rollback to an older signed registry would go
+undetected. Carry the old state forward instead, once, while no 0.2.0 `accept`
+runs. Move it aside in the same private directory:
+
+```sh
+OLD_STATE="$STATE.0.2.0"
+```
+
+```sh
+test ! -e "$OLD_STATE"
+```
+
+```sh
+mv "$STATE" "$OLD_STATE"
+```
+
+Then bootstrap from it in place of the command above:
+
+```sh
+python3 scripts/attestation_audit.py init-state "$STATE" \
+  --registry "$RUN/registry.json" \
+  --previous-state "$OLD_STATE"
+```
+
+Require each of these commands to exit 0. The last one prints:
+
+```text
+STATE-INIT max_registry_version=<floor> accepted_entries=<count> previous_max_registry_version=<old floor> carried; bootstrap is not an accepted attestation
+```
+
+The helper reads the old state under the rules for state (an owner-only mode
+0600 regular file in a private parent, reached without symlinks, strict
+duplicate-free JSON), requires it to be valid 0.2.0 state exactly as 0.2.0
+checked it, and never modifies it. It refuses to replace an existing `$STATE`.
+It fails, creating no state, when the registry's `version` is below the old
+`max_registry_version`: the registry served now is older than the floor the
+0.2.0 state reached, so investigate rather than bootstrap without
+`--previous-state`. Otherwise the new floor is the larger of the two.
+
+The old accepted entries, at most 32, are carried with `tls_leaf_sha256` null,
+because 0.2.0 did not bind the leaf. `accept` therefore still refuses their
+nonces as replays, and they rotate out first. Without them, `accept` could
+accept again a capture that 0.2.0 already accepted: it compares the evidence
+nonce only with that capture's own `request.json`, and the only check on the
+evidence's time, that its keyset's `not_after` is still in the future, does not
+limit how old a capture is.
+
 ## 5. Run the structure-only input guard
 
 ```sh
@@ -341,9 +392,9 @@ PASS tls-key-custody the connection key is the quote-bound per-boot key
 ```
 
 A `FAIL` or `UNPROVEN` `tls-key-custody` line means the connection's key was not
-the attested key: treat the run as failed. Never add `--allow-kbs-tls-key`; it
-reports such a key as `UNPROVEN` instead of failing, and the helper rejects
-that report.
+shown to be the attested key: treat the run as failed. Never add
+`--allow-kbs-tls-key`; it reports such a key as `UNPROVEN` instead of failing,
+and the helper rejects that report.
 
 A custody PASS proves that the TLS connection that served the evidence and
 `tls_leaf.der` terminated inside the attested guest that generated the key, so

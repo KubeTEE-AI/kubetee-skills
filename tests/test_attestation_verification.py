@@ -1117,6 +1117,21 @@ def test_leaf_spki_returns_the_exact_subject_public_key_info(certificate):
     assert audit.leaf_spki(certificate) == SPKI
 
 
+# Only a [0] EXPLICIT version may come before the serial. Each case is valid
+# from its INTEGER serial on, so a walk that skipped any first element other
+# than an INTEGER would read that serial and return the SPKI.
+FIRST_ELEMENT_NEITHER_VERSION_NOR_SERIAL = {
+    "context-tag-1": skeleton(version=tlv(0xA1, tlv(INTEGER, b"\x02"))),
+    "sequence": skeleton(version=tlv(SEQUENCE, b"")),
+}
+
+
+@pytest.mark.parametrize("case", FIRST_ELEMENT_NEITHER_VERSION_NOR_SERIAL)
+def test_leaf_spki_skips_only_an_explicit_version_before_the_serial(case):
+    with pytest.raises(AuditError, match=NOT_A_CERTIFICATE):
+        audit.leaf_spki(FIRST_ELEMENT_NEITHER_VERSION_NOR_SERIAL[case])
+
+
 def test_leaf_spki_extracts_the_key_openssl_exported(tls_material):
     for identity in (tls_material.replica_a, tls_material.replica_b, tls_material.untrusted):
         assert audit.leaf_spki(identity.der) == identity.spki
@@ -2231,6 +2246,458 @@ def test_duplicate_state_keys_malformed_timestamp_and_permissions_reject(tmp_pat
         audit.load_state(state)
 
 
+# --- Carrying a 0.2.0 state forward ------------------------------------------
+
+PREVIOUS_STATE_SCHEMA = "kubetee.public-snp-state/1"
+
+
+def previous_entry(index, *, registry_version, nonce=None):
+    """One accepted entry in the 0.2.0 helper's shape: it bound no TLS leaf."""
+
+    def digest(name):
+        return "sha256:" + hashlib.sha256(f"synthetic {name} {index}".encode()).hexdigest()
+
+    return {
+        # A day before NOW, in the 0.2.0 helper's microsecond UTC form.
+        "accepted_at": f"2026-11-29T12:00:{index:02d}.000000Z",
+        "nonce": nonce or f"{index:064x}",
+        "registry_version": registry_version,
+        **{
+            field: digest(field)
+            for field in (
+                "request_sha256",
+                "evidence_sha256",
+                "reference_sha256",
+                "registry_sha256",
+                "report_sha256",
+            )
+        },
+    }
+
+
+def previous_state_document(*, floor, entries=()):
+    return {"schema": PREVIOUS_STATE_SCHEMA, "max_registry_version": floor, "accepted": [*entries]}
+
+
+def write_previous_state(path, document):
+    """Write a state file as the 0.2.0 helper's writer did: sorted, indented, mode 0600."""
+
+    path.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    path.chmod(0o600)
+
+
+def file_snapshot(path):
+    info = path.lstat()
+    return path.read_bytes(), info.st_mode, info.st_ino, info.st_mtime_ns
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+@pytest.mark.parametrize("previous_floor", [7, 5], ids=["floor-at-registry", "floor-below"])
+def test_init_state_carries_a_0_2_0_floor_and_its_accepted_nonces(tmp_path, previous_floor):
+    previous = tmp_path / "audit-state.json.0.2.0"
+    entries = [
+        previous_entry(1, registry_version=previous_floor - 1),
+        previous_entry(2, registry_version=previous_floor),
+    ]
+    write_previous_state(previous, previous_state_document(floor=previous_floor, entries=entries))
+    before = file_snapshot(previous)
+    state = tmp_path / "audit-state.json"
+
+    initialized, carried_floor = audit.init_state_from_previous(state, {"version": 7}, previous)
+
+    assert carried_floor == previous_floor
+    # The larger floor wins; 0.2.0 bound no leaf, so its entries carry none.
+    assert initialized == {
+        "schema": "kubetee.public-snp-state/2",
+        "max_registry_version": 7,
+        "accepted": [dict(entry, tls_leaf_sha256=None) for entry in entries],
+    }
+    assert audit.load_state(state) == initialized
+    assert stat.S_IMODE(state.stat().st_mode) == 0o600
+    assert file_snapshot(previous) == before
+
+
+BELOW_PREVIOUS_FLOOR = "^signed registry version is below the previous state's registry floor$"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+def test_init_state_refuses_a_registry_older_than_the_0_2_0_floor(tmp_path):
+    # A rollback served at upgrade time must not become the new floor.
+    previous = tmp_path / "audit-state.json.0.2.0"
+    write_previous_state(previous, previous_state_document(floor=8))
+    before = file_snapshot(previous)
+    state = tmp_path / "audit-state.json"
+
+    with pytest.raises(AuditError, match=BELOW_PREVIOUS_FLOOR):
+        audit.init_state_from_previous(state, {"version": 7}, previous)
+
+    assert not state.exists()
+    assert sorted(path.name for path in tmp_path.iterdir()) == [previous.name]
+    assert file_snapshot(previous) == before
+
+
+def directory_snapshot(directory):
+    """Every entry under directory with its bytes (or link target), mode, inode and mtime."""
+
+    snapshot = {}
+    for path in sorted(directory.rglob("*")):
+        info = path.lstat()
+        if stat.S_ISLNK(info.st_mode):
+            content = os.readlink(path)
+        elif stat.S_ISREG(info.st_mode):
+            content = path.read_bytes()
+        else:
+            content = None
+        snapshot[path.relative_to(directory).as_posix()] = (
+            content,
+            info.st_mode,
+            info.st_ino,
+            info.st_mtime_ns,
+        )
+    return snapshot
+
+
+def two_entry_previous_state():
+    return previous_state_document(
+        floor=5,
+        entries=[previous_entry(1, registry_version=4), previous_entry(2, registry_version=5)],
+    )
+
+
+def previous_state_with(change):
+    """A 0.2.0 state with one change that breaks exactly one rule 0.2.0 enforced."""
+
+    def build(directory):
+        document = two_entry_previous_state()
+        change(document)
+        path = directory / "audit-state.json.0.2.0"
+        write_previous_state(path, document)
+        return path
+
+    return build
+
+
+def previous_state_text(text):
+    def build(directory):
+        path = directory / "audit-state.json.0.2.0"
+        path.write_text(text, encoding="utf-8")
+        path.chmod(0o600)
+        return path
+
+    return build
+
+
+def schema_2_previous_state(directory):
+    path = directory / "audit-state.json.0.2.0"
+    audit.init_state(path, {"version": 5})
+    return path
+
+
+def symlinked_previous_state(directory):
+    target = previous_state_with(lambda document: None)(directory)
+    link = directory / "linked-audit-state.json"
+    link.symlink_to(target.name)
+    return link
+
+
+def group_readable_previous_state(directory):
+    path = previous_state_with(lambda document: None)(directory)
+    path.chmod(0o640)
+    return path
+
+
+def previous_state_in_a_group_writable_directory(directory):
+    shared = directory / "shared"
+    shared.mkdir()
+    shared.chmod(0o770)
+    return previous_state_with(lambda document: None)(shared)
+
+
+def previous_state_at_the_new_state_path(directory):
+    path = directory / "audit-state.json"
+    write_previous_state(path, two_entry_previous_state())
+    return path
+
+
+def entries_changed(*changes):
+    def change(document):
+        for index, fields in changes:
+            document["accepted"][index].update(fields)
+
+    return change
+
+
+UNUSABLE = "cannot use previous state: "
+UNUSABLE_PREVIOUS_STATES = {
+    # Each rule the 0.2.0 helper's state validator enforced, broken once.
+    "extra-top-level-field": (
+        previous_state_with(lambda document: document.update(synthetic=True)),
+        UNUSABLE + "audit state must exactly match the production state schema",
+    ),
+    "missing-floor": (
+        previous_state_with(lambda document: document.pop("max_registry_version")),
+        UNUSABLE + "audit state must exactly match the production state schema",
+    ),
+    "unknown-schema": (
+        previous_state_with(lambda document: document.update(schema="kubetee.public-snp-state/0")),
+        UNUSABLE + "audit state schema is missing or unsupported",
+    ),
+    "schema-2-state": (
+        schema_2_previous_state,
+        UNUSABLE + "audit state schema is missing or unsupported",
+    ),
+    "string-floor": (
+        previous_state_with(lambda document: document.update(max_registry_version="5")),
+        UNUSABLE + "audit state registry floor must be a nonnegative u64 integer",
+    ),
+    "negative-floor": (
+        previous_state_with(lambda document: document.update(max_registry_version=-1)),
+        UNUSABLE + "audit state registry floor must be a nonnegative u64 integer",
+    ),
+    "history-not-a-list": (
+        previous_state_with(lambda document: document.update(accepted={})),
+        UNUSABLE + "audit state accepted nonce history is invalid or over its cap",
+    ),
+    "history-over-the-cap": (
+        previous_state_with(
+            lambda document: document.update(
+                accepted=[previous_entry(index, registry_version=5) for index in range(1, 34)]
+            )
+        ),
+        UNUSABLE + "audit state accepted nonce history is invalid or over its cap",
+    ),
+    "entry-with-a-leaf-digest": (
+        previous_state_with(entries_changed((0, {"tls_leaf_sha256": "sha256:" + "00" * 32}))),
+        UNUSABLE + "accepted state entry must exactly match the production schema",
+    ),
+    "entry-without-a-report-digest": (
+        previous_state_with(lambda document: document["accepted"][0].pop("report_sha256")),
+        UNUSABLE + "accepted state entry must exactly match the production schema",
+    ),
+    "uppercase-nonce": (
+        previous_state_with(entries_changed((0, {"nonce": "A1" * 32}))),
+        UNUSABLE + "accepted nonce must be exactly 64 lowercase hexadecimal characters",
+    ),
+    "duplicate-nonce": (
+        previous_state_with(entries_changed((1, {"nonce": f"{1:064x}"}))),
+        UNUSABLE + "audit state contains duplicate accepted nonces",
+    ),
+    "revision-above-the-floor": (
+        previous_state_with(entries_changed((1, {"registry_version": 6}))),
+        UNUSABLE + "accepted registry revision is negative, invalid, or above the floor",
+    ),
+    "decreasing-revisions": (
+        previous_state_with(
+            entries_changed((0, {"registry_version": 5}), (1, {"registry_version": 4}))
+        ),
+        UNUSABLE + "accepted registry revisions must be nondecreasing",
+    ),
+    "malformed-timestamp": (
+        previous_state_with(entries_changed((0, {"accepted_at": "2026-11-29 12:00:01Z"}))),
+        UNUSABLE + "accepted_at must be a strict RFC3339 timestamp string",
+    ),
+    "decreasing-timestamps": (
+        previous_state_with(entries_changed((1, {"accepted_at": "2026-11-29T11:00:00.000000Z"}))),
+        UNUSABLE + "accepted timestamps must be nondecreasing",
+    ),
+    "uppercase-digest": (
+        previous_state_with(entries_changed((0, {"evidence_sha256": "sha256:" + "AB" * 32}))),
+        UNUSABLE + "accepted evidence_sha256 must be a SHA-256 digest",
+    ),
+    # The state-file rules, and strict JSON whose errors echo nothing.
+    "duplicate-key": (
+        previous_state_text(
+            '{"accepted": [], "max_registry_version": 5, '
+            '"schema": "kubetee.public-snp-state/1", '
+            '"synthetic-marker": 1, "synthetic-marker": 2}'
+        ),
+        UNUSABLE + "it is not strict duplicate-free JSON",
+    ),
+    "not-json": (previous_state_text("{"), UNUSABLE + "it is not strict duplicate-free JSON"),
+    "symlink": (
+        symlinked_previous_state,
+        UNUSABLE + "input must be a regular file reached without symlinks",
+    ),
+    "group-readable": (
+        group_readable_previous_state,
+        UNUSABLE + "private state file must be owner-only with mode 0600",
+    ),
+    "group-writable-directory": (
+        previous_state_in_a_group_writable_directory,
+        UNUSABLE + "private state parent must be owner-only writable",
+    ),
+    "missing": (
+        lambda directory: directory / "audit-state.json.0.2.0",
+        UNUSABLE + "cannot read input: FileNotFoundError",
+    ),
+    "the-new-state-path": (
+        previous_state_at_the_new_state_path,
+        "previous state must be a different file from the new state",
+    ),
+}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+@pytest.mark.parametrize("case", UNUSABLE_PREVIOUS_STATES)
+def test_init_state_refuses_an_unusable_previous_state_and_changes_nothing(tmp_path, case):
+    build, error = UNUSABLE_PREVIOUS_STATES[case]
+    previous = build(tmp_path)
+    before = directory_snapshot(tmp_path)
+
+    with pytest.raises(AuditError) as caught:
+        audit.init_state_from_previous(tmp_path / "audit-state.json", {"version": 7}, previous)
+
+    assert str(caught.value) == error
+    assert "synthetic-marker" not in str(caught.value)
+    # No new state, no temporary file, and the previous state is untouched.
+    assert directory_snapshot(tmp_path) == before
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+def test_init_state_from_a_previous_state_never_replaces_existing_state(tmp_path):
+    previous = previous_state_with(lambda document: None)(tmp_path)
+    state = tmp_path / "audit-state.json"
+    audit.init_state(state, {"version": 9})
+    before = directory_snapshot(tmp_path)
+
+    with pytest.raises(
+        AuditError, match="^initial audit state already exists; refusing to replace it$"
+    ):
+        audit.init_state_from_previous(state, {"version": 9}, previous)
+
+    assert directory_snapshot(tmp_path) == before
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+def test_accept_still_refuses_a_nonce_the_0_2_0_state_accepted(tmp_path, leaf):
+    # accept's other checks would take that capture again: the evidence nonce
+    # only has to match its own request, and the keyset expiry is no age limit.
+    previous = tmp_path / "audit-state.json.0.2.0"
+    carried = previous_entry(1, registry_version=7, nonce=FRESH)
+    write_previous_state(previous, previous_state_document(floor=7, entries=[carried]))
+    state = tmp_path / "audit-state.json"
+    audit.init_state_from_previous(state, {"version": 7}, previous)
+    replayed = tmp_path / "accepted-by-0.2.0"
+    write_audit_inputs(replayed, leaf, nonce=FRESH)
+    before = state.read_bytes()
+
+    with pytest.raises(AuditError, match="^nonce replay: this request nonce was already accepted$"):
+        audit.accept_audit(state, **accept_paths(replayed), now=NOW)
+    assert state.read_bytes() == before
+
+    fresh = tmp_path / "fresh"
+    write_audit_inputs(fresh, leaf, nonce=PREVIOUS)
+    accepted = audit.accept_audit(state, **accept_paths(fresh), now=NOW)
+    assert [entry["nonce"] for entry in accepted["accepted"]] == [FRESH, PREVIOUS]
+    assert accepted["accepted"][0]["tls_leaf_sha256"] is None
+    leaf_digest = "sha256:" + hashlib.sha256(leaf.der).hexdigest()
+    assert accepted["accepted"][1]["tls_leaf_sha256"] == leaf_digest
+    assert audit.load_state(state) == accepted
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+def test_only_entries_carried_before_any_bound_entry_may_lack_a_leaf_digest(tmp_path, leaf):
+    previous = tmp_path / "audit-state.json.0.2.0"
+    write_previous_state(
+        previous, previous_state_document(floor=7, entries=[previous_entry(1, registry_version=7)])
+    )
+    state = tmp_path / "audit-state.json"
+    audit.init_state_from_previous(state, {"version": 7}, previous)
+    inputs = tmp_path / "inputs"
+    write_audit_inputs(inputs, leaf)
+    document = audit.accept_audit(state, **accept_paths(inputs), now=NOW)
+    assert audit.load_state(state) == document
+
+    # Swapping the two digests leaves an unbound entry after a bound one.
+    first, second = document["accepted"]
+    first["tls_leaf_sha256"], second["tls_leaf_sha256"] = second["tls_leaf_sha256"], None
+    state.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(AuditError, match="^accepted tls_leaf_sha256 must be a SHA-256 digest$"):
+        audit.load_state(state)
+
+    # A carried entry still needs every other digest.
+    first["tls_leaf_sha256"], second["tls_leaf_sha256"] = None, first["tls_leaf_sha256"]
+    first["request_sha256"] = None
+    state.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(AuditError, match="^accepted request_sha256 must be a SHA-256 digest$"):
+        audit.load_state(state)
+
+
+def write_registry(path, version):
+    path.write_text(json.dumps({"version": version, "synthetic": "signed-by-verifier"}))
+    return path
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+def test_cli_init_state_says_it_carried_the_0_2_0_floor_and_prints_no_nonce(tmp_path, capsys):
+    previous = tmp_path / "audit-state.json.0.2.0"
+    entry = previous_entry(1, registry_version=5)
+    write_previous_state(previous, previous_state_document(floor=5, entries=[entry]))
+    registry = write_registry(tmp_path / "registry.json", 7)
+    state = tmp_path / "audit-state.json"
+
+    argv = ["init-state", str(state), "--registry", str(registry), "--previous-state"]
+    assert main([*argv, str(previous)]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == (
+        "STATE-INIT max_registry_version=7 accepted_entries=1 "
+        "previous_max_registry_version=5 carried; bootstrap is not an accepted attestation\n"
+    )
+    assert captured.err == ""
+    assert entry["nonce"] not in captured.out
+    assert main(["state", str(state), "--revision"]) == 0
+    assert capsys.readouterr().out == "7\n"
+
+
+CLI_REFUSALS = {
+    "floor-above-the-registry": (
+        previous_state_with(lambda document: document.update(accepted=[], max_registry_version=8)),
+        "error: signed registry version is below the previous state's registry floor\n",
+    ),
+    "duplicate-key": (
+        previous_state_text(
+            '{"accepted": [], "max_registry_version": 5, '
+            '"schema": "kubetee.public-snp-state/1", '
+            '"synthetic-marker": 1, "synthetic-marker": 2}'
+        ),
+        "error: cannot use previous state: it is not strict duplicate-free JSON\n",
+    ),
+}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+@pytest.mark.parametrize("case", CLI_REFUSALS)
+def test_cli_init_state_refusals_are_fixed_errors_that_create_no_state(tmp_path, capsys, case):
+    build, error = CLI_REFUSALS[case]
+    previous = build(tmp_path)
+    registry = write_registry(tmp_path / "registry.json", 7)
+    state = tmp_path / "audit-state.json"
+    before = directory_snapshot(tmp_path)
+
+    argv = ["init-state", str(state), "--registry", str(registry), "--previous-state"]
+    assert main([*argv, str(previous)]) == 2
+    captured = capsys.readouterr()
+    assert (captured.out, captured.err) == ("", error)
+    assert directory_snapshot(tmp_path) == before
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+def test_cli_init_state_without_a_previous_state_is_unchanged(tmp_path, capsys):
+    registry = write_registry(tmp_path / "registry.json", 7)
+    state = tmp_path / "audit-state.json"
+
+    assert main(["init-state", str(state), "--registry", str(registry)]) == 0
+    assert capsys.readouterr().out == (
+        "STATE-INIT max_registry_version=7 accepted_entries=0; "
+        "bootstrap is not an accepted attestation\n"
+    )
+    assert audit.load_state(state) == {
+        "schema": "kubetee.public-snp-state/2",
+        "max_registry_version": 7,
+        "accepted": [],
+    }
+
+
 def test_verdict_requires_exactly_one_keyset_digest_line():
     digest = "keyset_digest " + KEYSET_DIGEST
     for broken in (
@@ -2426,8 +2893,11 @@ def test_runbook_requires_tls_key_custody_for_the_pinned_verifier():
     assert f"```text\n{TLS_KEY_CUSTODY_PASS}\n```" in runbook
     assert (
         "A `FAIL` or `UNPROVEN` `tls-key-custody` line means the connection's key was not "
-        "the attested key: treat the run as failed." in words
+        "shown to be the attested key: treat the run as failed." in words
     )
+    # At the pin the line also follows an unparsable statement, an undecodable
+    # pkix_pubkey_b64url or a missing leaf, none of which shows another key.
+    assert "the connection's key was not the attested key" not in words
     assert "Never add `--allow-kbs-tls-key`" in words
     assert (
         "terminated inside the attested guest that generated the key, so the attestation "
@@ -2519,6 +2989,9 @@ def test_instructions_bind_the_collected_leaf_in_verdict_and_accept():
         assert "the exact size and SHA-256 that `collect` recorded" in words
         assert "`tls_leaf_sha256`" in words
         assert STORED_LEAF_SENTENCE in words
+        # The report is not a manifest entry, and the manifest authenticates nothing.
+        assert BOUND_FILES in words
+        assert MANIFEST_CAVEAT_SENTENCE in words
         assert LEAF_KEY_SENTENCE in words
         assert SAME_LEAF_SENTENCE in words
         for overclaim in (
@@ -2526,6 +2999,7 @@ def test_instructions_bind_the_collected_leaf_in_verdict_and_accept():
             "a leaf from any other handshake is rejected",
             "is the same `tls_leaf.der` the verifier read",
             "A leaf that is not a DER X.509 certificate is rejected",
+            "every bound file to have",
         ):
             assert overclaim not in words
     assert LEAF_STRUCTURE_SENTENCE in runbook_words
@@ -2533,6 +3007,11 @@ def test_instructions_bind_the_collected_leaf_in_verdict_and_accept():
 
 STORED_LEAF_SENTENCE = (
     "so the stored leaf is the one `collect` captured on the evidence connection."
+)
+BOUND_FILES = "bound file (request, evidence, reference, registry and leaf)"
+MANIFEST_CAVEAT_SENTENCE = (
+    "The manifest is local bookkeeping, not authentication: it ties the files of one "
+    "capture together."
 )
 LEAF_KEY_SENTENCE = (
     "`verdict` and `accept` also require that leaf's public key to be the quote-bound key in "
@@ -2570,3 +3049,70 @@ def test_instructions_state_the_exact_report_shapes_the_helper_requires():
         "the helper requires exactly one, equal to the evidence's `bindings.keyset_digest`, so "
         "a report produced from evidence with a different keyset is rejected" in runbook
     )
+
+
+MIGRATION_STEPS = (
+    'OLD_STATE="$STATE.0.2.0"',
+    'test ! -e "$OLD_STATE"',
+    'mv "$STATE" "$OLD_STATE"',
+)
+MIGRATION_COMMAND = [
+    *("python3", "scripts/attestation_audit.py", "init-state", '"$STATE"', "\\"),
+    *("--registry", '"$RUN/registry.json"', "\\", "--previous-state", '"$OLD_STATE"'),
+]
+MIGRATION_EXIT_SENTENCE = "Require each of these commands to exit 0."
+MIGRATION_STATE_INIT = (
+    "STATE-INIT max_registry_version=<floor> accepted_entries=<count> "
+    "previous_max_registry_version=<old floor> carried; bootstrap is not an accepted attestation"
+)
+MIGRATION_ROLLBACK_SENTENCE = (
+    "It fails, creating no state, when the registry's `version` is below the old "
+    "`max_registry_version`"
+)
+MIGRATION_HISTORY_SENTENCES = (
+    "The old accepted entries, at most 32, are carried with `tls_leaf_sha256` null, because "
+    "0.2.0 did not bind the leaf. `accept` therefore still refuses their nonces as replays, "
+    "and they rotate out first. Without them, `accept` could accept again a capture that "
+    "0.2.0 already accepted: it compares the evidence nonce only with that capture's own "
+    "`request.json`, and the only check on the evidence's time, that its keyset's "
+    "`not_after` is still in the future, does not limit how old a capture is."
+)
+SKILL_MIGRATION_SENTENCE = (
+    "If you used version 0.2.0, carry its state forward with `init-state --previous-state` "
+    "instead (runbook step 4): it keeps the old floor and accepted nonces and refuses a "
+    "registry older than that floor."
+)
+
+
+def test_instructions_carry_a_0_2_0_state_forward_instead_of_bootstrapping_over_it():
+    package = SCRIPT_DIR.parent
+    runbook = (package / "references" / "verification-runbook.md").read_text()
+    runbook_words = " ".join(runbook.split())
+    skill_words = " ".join((package / "SKILL.md").read_text().split())
+    blocks = [block.strip() for block in re.findall(r"```sh\n(.*?)```", runbook, flags=re.DOTALL)]
+
+    # A fresh bootstrap takes its floor from whatever registry is served then.
+    for words in (runbook_words, skill_words):
+        assert "Bootstrap new state rather than reuse a 0.2.0 one" not in words
+        assert "so bootstrap a new one" not in words
+    migrations = [block for block in blocks if "--previous-state" in block]
+    assert len(migrations) == 1
+    assert migrations[0].split() == MIGRATION_COMMAND
+    bootstrap = (
+        'python3 scripts/attestation_audit.py init-state "$STATE" --registry "$RUN/registry.json"'
+    )
+    order = [blocks.index(bootstrap), *(blocks.index(step) for step in MIGRATION_STEPS)]
+    assert order == sorted(order)
+    assert order[-1] < blocks.index(migrations[0])
+    assert MIGRATION_EXIT_SENTENCE in runbook_words
+    assert f"```text\n{MIGRATION_STATE_INIT}\n```" in runbook
+    assert MIGRATION_ROLLBACK_SENTENCE in runbook_words
+    assert MIGRATION_HISTORY_SENTENCES in runbook_words
+    assert SKILL_MIGRATION_SENTENCE in skill_words
+    assert "A 0.2.0 state is rejected; carry it forward as step 4 describes." in runbook_words
+    assert "A 0.2.0 state is rejected; carry it forward as procedure step 3 says." in skill_words
+    assert (
+        "Bootstrap has no accepted entries except those it carries from a 0.2.0 state."
+        in skill_words
+    )
+    assert "entries that `accept` adds record `tls_leaf_sha256`" in skill_words
