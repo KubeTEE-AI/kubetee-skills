@@ -41,7 +41,9 @@ STATE_NONCE_CAP = 32
 STATE_SCHEMA = "kubetee.public-snp-state/2"
 # The 0.2.0 helper's state, which init-state --previous-state carries forward.
 PREVIOUS_STATE_SCHEMA = "kubetee.public-snp-state/1"
-CAPTURE_SCHEMA = "kubetee.public-snp-capture/1"
+# 0.2.0's collect wrote kubetee.public-snp-capture/1 and read the leaf in a
+# separate handshake; verdict and accept refuse its captures.
+CAPTURE_SCHEMA = "kubetee.public-snp-capture/2"
 CAPTURE_NOTE = "manifest.json is excluded from its own file list"
 CAPTURE_FILES = (
     "evidence.json",
@@ -51,6 +53,22 @@ CAPTURE_FILES = (
     "tls_leaf.der",
 )
 MANIFEST_MAX_BYTES = 64 * 1024
+REQUEST_SCHEMA = "kubetee.public-snp-request/1"
+# collect writes this request.json network field and verdict and accept
+# require it; 0.2.0 wrote another one, because it read the leaf in a separate
+# handshake.
+REQUEST_NETWORK = (
+    "evidence GET and TLS leaf on one validated TLS 1.3 connection; "
+    "reference and registry over validated HTTPS"
+)
+REQUEST_FIELDS = frozenset({"schema", "nonce", "evidence_url", "network"})
+OTHER_CAPTURE = "collect a new capture with this version"
+OTHER_MANIFEST = (
+    "capture manifest does not match what this version's collect writes; " + OTHER_CAPTURE
+)
+OTHER_REQUEST = (
+    "capture request.json does not match what this version's collect writes; " + OTHER_CAPTURE
+)
 STATE_LOCK_TIMEOUT_SECONDS = 10.0
 STATE_LOCK_POLL_SECONDS = 0.05
 # u64 revisions need at most 20 digits. The larger token allowance retains
@@ -574,7 +592,10 @@ def _read_bounded_bytes(path: str | Path, max_bytes: int, *, private: bool = Fal
         if not stat.S_ISREG(info.st_mode):
             raise AuditError("input must be a regular file reached without symlinks")
         if private and (info.st_uid != os.getuid() or info.st_mode & 0o077):
-            raise AuditError("private state file must be owner-only with mode 0600")
+            raise AuditError(
+                "private state file must be owner-only: owned by this user, "
+                "with no group or other permissions"
+            )
         if info.st_size > max_bytes:
             raise AuditError(f"input exceeds the {max_bytes}-byte limit")
         chunks: list[bytes] = []
@@ -882,13 +903,10 @@ def collect(
         raise
 
     request = {
-        "schema": "kubetee.public-snp-request/1",
+        "schema": REQUEST_SCHEMA,
         "nonce": selected_nonce,
         "evidence_url": evidence_url,
-        "network": (
-            "evidence GET and TLS leaf on one validated TLS 1.3 connection; "
-            "reference and registry over validated HTTPS"
-        ),
+        "network": REQUEST_NETWORK,
     }
     files = dict(captures)
     files["request.json"] = _json_bytes(request)
@@ -1217,7 +1235,11 @@ def _write_state_atomic(
 ) -> None:
     """Fully write/fsync a private temp file before one same-directory rename."""
 
-    parent_fd, leaf = _open_private_parent(path)
+    try:
+        parent_fd, leaf = _open_private_parent(path)
+    except OSError as exc:
+        # For example a parent swapped for a symlink; nothing has been written.
+        raise AuditError(f"cannot open the state parent directory: {type(exc).__name__}") from exc
     import secrets
 
     temporary = f".{leaf}.{secrets.token_hex(8)}.tmp"
@@ -1315,12 +1337,23 @@ def _load_previous_state(path: str | Path) -> dict[str, Any]:
     except AuditError:
         # The strict parser's own messages can echo a duplicated key.
         raise AuditError(
-            "cannot use previous state: it is not strict duplicate-free JSON"
+            "cannot use previous state: it is not a strict duplicate-free JSON object"
         ) from None
     try:
         return _validate_state(document, schema=PREVIOUS_STATE_SCHEMA)
     except AuditError as exc:
         raise AuditError(f"cannot use previous state: {exc}") from exc
+
+
+def _is_one_existing_file(first: str | Path, second: str | Path) -> bool:
+    """Whether two paths name one existing file by (st_dev, st_ino); no final symlink followed."""
+
+    try:
+        one = os.stat(first, follow_symlinks=False)
+        two = os.stat(second, follow_symlinks=False)
+    except OSError:
+        return False
+    return (one.st_dev, one.st_ino) == (two.st_dev, two.st_ino)
 
 
 def init_state_from_previous(
@@ -1336,24 +1369,30 @@ def init_state_from_previous(
     upgrade time cannot become the new floor. The old entries keep their nonces
     for accept's replay check; 0.2.0 bound no TLS leaf, so their
     tls_leaf_sha256 is null. The old file is only read, and the new state is
-    created only where none exists. Returns the new state and the old floor.
+    created only where none exists. All of it runs under the state lock that
+    accept takes, which 0.2.0's accept took too, so an accept still running
+    cannot commit over the new state. Returns the new state and the old floor.
     """
 
-    if os.path.normpath(os.fspath(previous_state_path)) == os.path.normpath(os.fspath(state_path)):
-        raise AuditError("previous state must be a different file from the new state")
-    previous = _load_previous_state(previous_state_path)
-    floor = previous["max_registry_version"]
-    version = _registry_version(registry)
-    if version < floor:
-        raise AuditError("signed registry version is below the previous state's registry floor")
-    state = {
-        "schema": STATE_SCHEMA,
-        "max_registry_version": max(version, floor),
-        "accepted": [dict(entry, tls_leaf_sha256=None) for entry in previous["accepted"]],
-    }
-    _validate_state(state)
-    _write_state_atomic(state_path, state, replace=False, stream_factory=stream_factory)
-    return state, floor
+    with _exclusive_state_lock(state_path):
+        # Two spellings of one path, or a hard link, also name the new state.
+        if os.path.normpath(os.fspath(previous_state_path)) == os.path.normpath(
+            os.fspath(state_path)
+        ) or _is_one_existing_file(previous_state_path, state_path):
+            raise AuditError("previous state must be a different file from the new state")
+        previous = _load_previous_state(previous_state_path)
+        floor = previous["max_registry_version"]
+        version = _registry_version(registry)
+        if version < floor:
+            raise AuditError("signed registry version is below the previous state's registry floor")
+        state = {
+            "schema": STATE_SCHEMA,
+            "max_registry_version": max(version, floor),
+            "accepted": [dict(entry, tls_leaf_sha256=None) for entry in previous["accepted"]],
+        }
+        _validate_state(state)
+        _write_state_atomic(state_path, state, replace=False, stream_factory=stream_factory)
+        return state, floor
 
 
 def load_state(state_path: str | Path) -> dict[str, Any]:
@@ -1375,11 +1414,12 @@ def _accepted_timestamp(now: datetime) -> str:
 
 
 def _check_capture_manifest(manifest: dict[str, Any], captured: dict[str, bytes]) -> None:
-    """Require each bound input to be the exact bytes collect recorded in manifest.json.
+    """Require a manifest of this version's format and each bound input's exact bytes.
 
-    The manifest is local bookkeeping, not authentication: this binds the TLS
-    leaf to the evidence it was collected with, so a leaf from any other
-    handshake cannot be substituted between collect and verdict/accept.
+    The manifest is local bookkeeping, not authentication: it catches a file
+    changed after collect without a matching manifest change. Its schema
+    refuses the captures 0.2.0 collected, whose leaf came from a separate
+    TLS handshake.
     """
 
     files = manifest.get("files")
@@ -1390,7 +1430,7 @@ def _check_capture_manifest(manifest: dict[str, Any], captured: dict[str, bytes]
         or not isinstance(files, list)
         or len(files) != len(CAPTURE_FILES)
     ):
-        raise AuditError("capture manifest must exactly match the collect manifest schema")
+        raise AuditError(OTHER_MANIFEST)
     entries: dict[str, dict[str, Any]] = {}
     for entry in files:
         if (
@@ -1399,7 +1439,7 @@ def _check_capture_manifest(manifest: dict[str, Any], captured: dict[str, bytes]
             or entry["path"] not in CAPTURE_FILES
             or entry["path"] in entries
         ):
-            raise AuditError("capture manifest must exactly match the collect manifest schema")
+            raise AuditError(OTHER_MANIFEST)
         entries[entry["path"]] = entry
     for name in CAPTURE_FILES:
         body = captured[name]
@@ -1410,6 +1450,21 @@ def _check_capture_manifest(manifest: dict[str, Any], captured: dict[str, bytes]
             or entry["sha256"] != hashlib.sha256(body).hexdigest()
         ):
             raise AuditError(f"{name} does not match the capture manifest")
+
+
+def _check_capture_request(request: dict[str, Any]) -> None:
+    """Require exactly the request.json fields, schema and network that collect writes.
+
+    0.2.0's request named a separate TLS handshake for the leaf. Every error is
+    one fixed message that echoes no request content.
+    """
+
+    if (
+        set(request) != REQUEST_FIELDS
+        or request["schema"] != REQUEST_SCHEMA
+        or request["network"] != REQUEST_NETWORK
+    ):
+        raise AuditError(OTHER_REQUEST)
 
 
 def decode_pkix_pubkey(value: str) -> bytes:
@@ -1611,7 +1666,7 @@ def verify_audit_inputs(
             "tls_leaf.der": leaf,
         },
     )
-    _expect(request, ("schema",), "kubetee.public-snp-request/1")
+    _check_capture_request(request)
     _require_nonce(request.get("nonce"), "request nonce")
     nonce = request["nonce"]
     _expect(evidence, ("nonce",), nonce)

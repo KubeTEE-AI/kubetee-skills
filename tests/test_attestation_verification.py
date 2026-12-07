@@ -246,7 +246,8 @@ def test_collection_writes_exact_files_and_sha256_size_manifest(tmp_path):
             "sha256": hashlib.sha256(body).hexdigest(),
         }
     assert json.loads((output / "manifest.json").read_text()) == manifest
-    assert json.loads((output / "request.json").read_text())["nonce"] == FRESH
+    assert manifest["schema"] == MANIFEST_SCHEMA
+    assert json.loads((output / "request.json").read_text()) == capture_request(FRESH)
     assert {call[0] for call in fetcher.calls} == set(bodies)
     assert capture.calls == [FRESH]
 
@@ -656,6 +657,46 @@ def test_cli_init_query_verdict_and_accept_lifecycle(tmp_path, capsys, leaf):
 
 
 CAPTURE_FILES = ("evidence.json", "reference.json", "registry.json", "request.json", "tls_leaf.der")
+MANIFEST_SCHEMA = "kubetee.public-snp-capture/2"
+# The request.json network field this version's collect writes. 0.2.0's
+# collect read the leaf in a separate handshake and wrote the second one.
+REQUEST_NETWORK = (
+    "evidence GET and TLS leaf on one validated TLS 1.3 connection; "
+    "reference and registry over validated HTTPS"
+)
+MANIFEST_SCHEMA_0_2_0 = "kubetee.public-snp-capture/1"
+REQUEST_NETWORK_0_2_0 = "public HTTPS GETs plus a separate validated TLS 1.3 handshake"
+OTHER_MANIFEST = (
+    "capture manifest does not match what this version's collect writes; "
+    "collect a new capture with this version"
+)
+OTHER_REQUEST = (
+    "capture request.json does not match what this version's collect writes; "
+    "collect a new capture with this version"
+)
+
+
+def capture_request(nonce=FRESH):
+    """The request.json document this version's collect writes."""
+
+    return {
+        "schema": "kubetee.public-snp-request/1",
+        "nonce": nonce,
+        "evidence_url": f"https://llm.kubetee.ai/v1/attestation?nonce={nonce}",
+        "network": REQUEST_NETWORK,
+    }
+
+
+def public_bodies(leaf, *, nonce=FRESH, registry_version=7):
+    """The evidence, reference and registry bodies of a capture; the evidence names leaf's key."""
+
+    return {
+        "evidence.json": json.dumps(bound_evidence(leaf, nonce=nonce)).encode(),
+        "reference.json": json.dumps({"synthetic": "reference"}).encode(),
+        "registry.json": json.dumps(
+            {"version": registry_version, "synthetic": "signed-by-verifier"}
+        ).encode(),
+    }
 
 
 def collected_capture(root, leaf, *, nonce=FRESH, registry_version=7, stored_leaf=None):
@@ -665,21 +706,56 @@ def collected_capture(root, leaf, *, nonce=FRESH, registry_version=7, stored_lea
     connection presented instead, as a TLS-inspection proxy would present its own.
     """
 
-    evidence = bound_evidence(leaf, nonce=nonce)
-    bodies = {
-        REFERENCE_URL: json.dumps({"synthetic": "reference"}).encode(),
-        REGISTRY_URL: json.dumps(
-            {"version": registry_version, "synthetic": "signed-by-verifier"}
-        ).encode(),
-    }
+    bodies = public_bodies(leaf, nonce=nonce, registry_version=registry_version)
     collect(
         root,
         nonce=nonce,
-        fetcher=FakeFetcher(bodies),
+        fetcher=FakeFetcher(
+            {REFERENCE_URL: bodies["reference.json"], REGISTRY_URL: bodies["registry.json"]}
+        ),
         evidence_capturer=same_connection(
-            json.dumps(evidence).encode(), leaf.der if stored_leaf is None else stored_leaf
+            bodies["evidence.json"], leaf.der if stored_leaf is None else stored_leaf
         ),
     )
+    (root / "verdict.txt").write_text(healthy_report(), encoding="utf-8")
+
+
+def collect_json_bytes(document):
+    """The bytes collect writes for request.json and manifest.json, in 0.2.0 and now."""
+
+    return (json.dumps(document, indent=2, sort_keys=True) + "\n").encode("utf-8")
+
+
+def write_capture_as_0_2_0_collect(root, leaf, *, nonce=FRESH, registry_version=7):
+    """Write the files 78792ca's (0.2.0's) collect wrote, byte for byte.
+
+    0.2.0 fetched the three public documents and then read the TLS leaf in a
+    separate handshake, so its leaf does not show the evidence connection's
+    key. A healthy report from the pinned verifier completes the capture.
+    """
+
+    files = public_bodies(leaf, nonce=nonce, registry_version=registry_version)
+    files["tls_leaf.der"] = leaf.der
+    files["request.json"] = collect_json_bytes(
+        {
+            "schema": "kubetee.public-snp-request/1",
+            "nonce": nonce,
+            "evidence_url": f"https://llm.kubetee.ai/v1/attestation?nonce={nonce}",
+            "network": REQUEST_NETWORK_0_2_0,
+        }
+    )
+    manifest = {
+        "schema": MANIFEST_SCHEMA_0_2_0,
+        "files": [
+            {"path": name, "size": len(body), "sha256": hashlib.sha256(body).hexdigest()}
+            for name, body in sorted(files.items())
+        ],
+        "note": "manifest.json is excluded from its own file list",
+    }
+    root.mkdir(mode=0o700)
+    for name, body in [*sorted(files.items()), ("manifest.json", collect_json_bytes(manifest))]:
+        (root / name).write_bytes(body)
+        (root / name).chmod(0o600)
     (root / "verdict.txt").write_text(healthy_report(), encoding="utf-8")
 
 
@@ -785,6 +861,127 @@ def test_bound_inputs_require_the_exact_collect_manifest(tmp_path, damage, leaf)
 
     with pytest.raises(AuditError, match="capture manifest"):
         audit.verify_audit_inputs(**accept_paths(capture), now=NOW)
+
+
+# --- Only a capture this version collected is accepted ------------------------
+
+
+def capture_with_manifest_schema(schema):
+    """A capture as this version writes it, with another manifest schema."""
+
+    def build(root, leaf):
+        write_audit_inputs(root, leaf)
+        write_capture_manifest(root, schema=schema)
+
+    return build
+
+
+def capture_with_request(change):
+    """A capture as this version writes it, with request.json changed and re-hashed."""
+
+    def build(root, leaf):
+        write_audit_inputs(root, leaf)
+        request = capture_request()
+        change(request)
+        (root / "request.json").write_text(json.dumps(request), encoding="utf-8")
+        write_capture_manifest(root)
+
+    return build
+
+
+CAPTURES_THIS_VERSION_DID_NOT_COLLECT = {
+    "collected-by-0.2.0": (write_capture_as_0_2_0_collect, OTHER_MANIFEST),
+    # What e57f8e58's collect wrote: the 0.3.0 request in a schema-1 manifest.
+    "schema-1-manifest-around-a-0.3.0-request": (
+        capture_with_manifest_schema(MANIFEST_SCHEMA_0_2_0),
+        OTHER_MANIFEST,
+    ),
+    "0.2.0-network-in-a-schema-2-manifest": (
+        capture_with_request(lambda request: request.update(network=REQUEST_NETWORK_0_2_0)),
+        OTHER_REQUEST,
+    ),
+    "extra-request-field": (
+        capture_with_request(lambda request: request.update(synthetic="marker")),
+        OTHER_REQUEST,
+    ),
+    "no-network-field": (
+        capture_with_request(lambda request: request.pop("network")),
+        OTHER_REQUEST,
+    ),
+    "other-request-schema": (
+        capture_with_request(lambda request: request.update(schema="kubetee.public-snp-request/0")),
+        OTHER_REQUEST,
+    ),
+}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+@pytest.mark.parametrize("case", CAPTURES_THIS_VERSION_DID_NOT_COLLECT)
+def test_verdict_and_accept_refuse_a_capture_this_version_did_not_collect(
+    tmp_path, capsys, leaf, case
+):
+    # Every file matches its manifest entry and the report is a healthy
+    # pinned-verifier report; only the capture format differs.
+    build, error = CAPTURES_THIS_VERSION_DID_NOT_COLLECT[case]
+    capture = tmp_path / "capture"
+    build(capture, leaf)
+    state = tmp_path / "state.json"
+    audit.init_state(state, {"version": 0})
+    before = state.read_bytes()
+
+    with pytest.raises(AuditError) as caught:
+        audit.verify_audit_inputs(**accept_paths(capture), now=NOW)
+    assert str(caught.value) == error
+    with pytest.raises(AuditError) as caught:
+        audit.accept_audit(state, **accept_paths(capture), now=NOW)
+    assert str(caught.value) == error
+    assert state.read_bytes() == before
+
+    for command in (["verdict"], ["accept", str(state)]):
+        assert main([*command, *cli_inputs(capture)]) == 2
+        captured = capsys.readouterr()
+        assert (captured.out, captured.err) == ("", f"error: {error}\n")
+    assert state.read_bytes() == before
+
+
+REQUEST_CHANGES = {
+    "0.2.0-network": lambda request: request.update(network=REQUEST_NETWORK_0_2_0),
+    "extra-field": lambda request: request.update(synthetic="marker"),
+    "no-network": lambda request: request.pop("network"),
+    "no-schema": lambda request: request.pop("schema"),
+    "other-schema": lambda request: request.update(schema="kubetee.public-snp-request/0"),
+}
+
+
+@pytest.mark.parametrize("change", REQUEST_CHANGES)
+def test_only_the_request_this_version_collects_is_accepted(change):
+    assert audit._check_capture_request(capture_request()) is None
+    request = capture_request()
+    REQUEST_CHANGES[change](request)
+    with pytest.raises(AuditError) as caught:
+        audit._check_capture_request(request)
+    assert str(caught.value) == OTHER_REQUEST
+
+
+@pytest.mark.parametrize("schema", [MANIFEST_SCHEMA_0_2_0, "kubetee.public-snp-capture/3"])
+def test_only_the_manifest_schema_this_version_collects_is_accepted(schema):
+    captured = {name: f"synthetic {name}".encode() for name in CAPTURE_FILES}
+
+    def manifest(schema):
+        files = [
+            {"path": name, "size": len(body), "sha256": hashlib.sha256(body).hexdigest()}
+            for name, body in sorted(captured.items())
+        ]
+        return {
+            "schema": schema,
+            "files": files,
+            "note": "manifest.json is excluded from its own file list",
+        }
+
+    assert audit._check_capture_manifest(manifest(MANIFEST_SCHEMA), captured) is None
+    with pytest.raises(AuditError) as caught:
+        audit._check_capture_manifest(manifest(schema), captured)
+    assert str(caught.value) == OTHER_MANIFEST
 
 
 @pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
@@ -1710,11 +1907,7 @@ def write_audit_inputs(root, leaf, *, nonce=FRESH, registry_version=7, present_e
     if present_ear:
         evidence["appraisal"] = {"ear_token": "synthetic-token-not-verified-by-python"}
     documents = {
-        "request.json": {
-            "schema": "kubetee.public-snp-request/1",
-            "nonce": nonce,
-            "evidence_url": f"https://llm.kubetee.ai/v1/attestation?nonce={nonce}",
-        },
+        "request.json": capture_request(nonce),
         "evidence.json": evidence,
         "reference.json": {"synthetic": "reference"},
         "registry.json": {"version": registry_version, "synthetic": "signed-by-verifier"},
@@ -1740,7 +1933,7 @@ def accept_paths(root, *, tls_leaf=None):
     }
 
 
-def write_capture_manifest(root):
+def write_capture_manifest(root, *, schema=MANIFEST_SCHEMA):
     """Write the manifest collect writes, for the capture files now in root."""
 
     files = []
@@ -1748,7 +1941,7 @@ def write_capture_manifest(root):
         body = (root / name).read_bytes()
         files.append({"path": name, "size": len(body), "sha256": hashlib.sha256(body).hexdigest()})
     manifest = {
-        "schema": "kubetee.public-snp-capture/1",
+        "schema": schema,
         "files": files,
         "note": "manifest.json is excluded from its own file list",
     }
@@ -2246,6 +2439,22 @@ def test_duplicate_state_keys_malformed_timestamp_and_permissions_reject(tmp_pat
         audit.load_state(state)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+@pytest.mark.parametrize(
+    "mode", [0o600, 0o400, 0o700, 0o640, 0o604, 0o620, 0o601], ids=lambda mode: f"{mode:04o}"
+)
+def test_state_files_need_owner_only_permissions_not_exactly_0600(tmp_path, mode):
+    state = tmp_path / "state.json"
+    initialized = audit.init_state(state, {"version": 3})
+    state.chmod(mode)
+    if mode & 0o077:
+        with pytest.raises(AuditError) as caught:
+            audit.load_state(state)
+        assert str(caught.value) == OWNER_ONLY_STATE
+    else:
+        assert audit.load_state(state) == initialized
+
+
 # --- Carrying a 0.2.0 state forward ------------------------------------------
 
 PREVIOUS_STATE_SCHEMA = "kubetee.public-snp-state/1"
@@ -2326,35 +2535,49 @@ def test_init_state_refuses_a_registry_older_than_the_0_2_0_floor(tmp_path):
     previous = tmp_path / "audit-state.json.0.2.0"
     write_previous_state(previous, previous_state_document(floor=8))
     before = file_snapshot(previous)
+    snapshot = directory_snapshot(tmp_path)
     state = tmp_path / "audit-state.json"
 
     with pytest.raises(AuditError, match=BELOW_PREVIOUS_FLOOR):
         audit.init_state_from_previous(state, {"version": 7}, previous)
 
     assert not state.exists()
-    assert sorted(path.name for path in tmp_path.iterdir()) == [previous.name]
+    assert_unchanged_but_for_the_new_state_lock(tmp_path, snapshot)
     assert file_snapshot(previous) == before
+
+
+def directory_entry(path):
+    """One entry's bytes (or link target), mode, inode and mtime."""
+
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode):
+        content = os.readlink(path)
+    elif stat.S_ISREG(info.st_mode):
+        content = path.read_bytes()
+    else:
+        content = None
+    return content, info.st_mode, info.st_ino, info.st_mtime_ns
 
 
 def directory_snapshot(directory):
     """Every entry under directory with its bytes (or link target), mode, inode and mtime."""
 
-    snapshot = {}
-    for path in sorted(directory.rglob("*")):
-        info = path.lstat()
-        if stat.S_ISLNK(info.st_mode):
-            content = os.readlink(path)
-        elif stat.S_ISREG(info.st_mode):
-            content = path.read_bytes()
-        else:
-            content = None
-        snapshot[path.relative_to(directory).as_posix()] = (
-            content,
-            info.st_mode,
-            info.st_ino,
-            info.st_mtime_ns,
-        )
-    return snapshot
+    return {
+        path.relative_to(directory).as_posix(): directory_entry(path)
+        for path in sorted(directory.rglob("*"))
+    }
+
+
+def assert_unchanged_but_for_the_new_state_lock(directory, before, state_name="audit-state.json"):
+    """directory is as before but for the empty private lock sidecar a state transaction created."""
+
+    after = directory_snapshot(directory)
+    lock = f"{state_name}.lock"
+    assert lock not in before
+    assert lock in after, "the migration did not take the state lock"
+    content, mode, _, _ = after.pop(lock)
+    assert (content, stat.S_ISREG(mode), stat.S_IMODE(mode)) == (b"", True, 0o600)
+    assert after == before
 
 
 def two_entry_previous_state():
@@ -2428,6 +2651,11 @@ def entries_changed(*changes):
 
 
 UNUSABLE = "cannot use previous state: "
+# The rule forbids group and other permission bits, as 0.2.0's did; it does
+# not require exactly 0600.
+OWNER_ONLY_STATE = (
+    "private state file must be owner-only: owned by this user, with no group or other permissions"
+)
 UNUSABLE_PREVIOUS_STATES = {
     # Each rule the 0.2.0 helper's state validator enforced, broken once.
     "extra-top-level-field": (
@@ -2511,16 +2739,23 @@ UNUSABLE_PREVIOUS_STATES = {
             '"schema": "kubetee.public-snp-state/1", '
             '"synthetic-marker": 1, "synthetic-marker": 2}'
         ),
-        UNUSABLE + "it is not strict duplicate-free JSON",
+        UNUSABLE + "it is not a strict duplicate-free JSON object",
     ),
-    "not-json": (previous_state_text("{"), UNUSABLE + "it is not strict duplicate-free JSON"),
+    "not-json": (
+        previous_state_text("{"),
+        UNUSABLE + "it is not a strict duplicate-free JSON object",
+    ),
+    "top-level-array": (
+        previous_state_text('["synthetic-marker"]'),
+        UNUSABLE + "it is not a strict duplicate-free JSON object",
+    ),
     "symlink": (
         symlinked_previous_state,
         UNUSABLE + "input must be a regular file reached without symlinks",
     ),
     "group-readable": (
         group_readable_previous_state,
-        UNUSABLE + "private state file must be owner-only with mode 0600",
+        UNUSABLE + OWNER_ONLY_STATE,
     ),
     "group-writable-directory": (
         previous_state_in_a_group_writable_directory,
@@ -2550,7 +2785,7 @@ def test_init_state_refuses_an_unusable_previous_state_and_changes_nothing(tmp_p
     assert str(caught.value) == error
     assert "synthetic-marker" not in str(caught.value)
     # No new state, no temporary file, and the previous state is untouched.
-    assert directory_snapshot(tmp_path) == before
+    assert_unchanged_but_for_the_new_state_lock(tmp_path, before)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
@@ -2565,20 +2800,95 @@ def test_init_state_from_a_previous_state_never_replaces_existing_state(tmp_path
     ):
         audit.init_state_from_previous(state, {"version": 9}, previous)
 
-    assert directory_snapshot(tmp_path) == before
+    assert_unchanged_but_for_the_new_state_lock(tmp_path, before)
+
+
+SAME_FILE = "^previous state must be a different file from the new state$"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+@pytest.mark.parametrize("spelling", ["hard-link", "relative-and-absolute-path"])
+def test_init_state_refuses_a_previous_state_that_is_the_existing_new_state(
+    tmp_path, monkeypatch, spelling
+):
+    # The path strings differ, but both name one file, so it is not a 0.2.0
+    # state moved aside; the no-clobber write would refuse it with another error.
+    state = tmp_path / "audit-state.json"
+    if spelling == "hard-link":
+        previous = previous_state_with(lambda document: None)(tmp_path)
+        os.link(previous, state)
+    else:
+        write_previous_state(state, two_entry_previous_state())
+        monkeypatch.chdir(tmp_path)
+        previous = Path(state.name)
+    before = file_snapshot(previous)
+    snapshot = directory_snapshot(tmp_path)
+
+    with pytest.raises(AuditError, match=SAME_FILE):
+        audit.init_state_from_previous(state, {"version": 7}, previous)
+
+    assert file_snapshot(previous) == before
+    assert_unchanged_but_for_the_new_state_lock(tmp_path, snapshot)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+def test_the_same_file_check_follows_no_symlink(tmp_path):
+    # A new-state path that is a symlink to the old state is an existing entry,
+    # not the old file: the no-clobber write refuses it and neither file changes.
+    previous = previous_state_with(lambda document: None)(tmp_path)
+    state = tmp_path / "audit-state.json"
+    state.symlink_to(previous.name)
+    before = file_snapshot(previous)
+    snapshot = directory_snapshot(tmp_path)
+
+    with pytest.raises(
+        AuditError, match="^initial audit state already exists; refusing to replace it$"
+    ):
+        audit.init_state_from_previous(state, {"version": 7}, previous)
+
+    assert file_snapshot(previous) == before
+    assert_unchanged_but_for_the_new_state_lock(tmp_path, snapshot)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="descriptor locking requires POSIX")
+def test_init_state_from_a_previous_state_waits_for_the_state_lock(tmp_path, monkeypatch):
+    # A 0.2.0 accept still running holds this same sidecar and would commit its
+    # schema-1 state over the new one with os.replace.
+    previous = previous_state_with(lambda document: None)(tmp_path)
+    state = tmp_path / "audit-state.json"
+    before = file_snapshot(previous)
+    monkeypatch.setattr(audit, "STATE_LOCK_TIMEOUT_SECONDS", 0.2)
+
+    with audit._exclusive_state_lock(state):
+        with pytest.raises(
+            AuditError, match="^timed out waiting for the exclusive audit state lock$"
+        ):
+            audit.init_state_from_previous(state, {"version": 7}, previous)
+        assert not state.exists()
+        assert sorted(path.name for path in tmp_path.iterdir()) == [
+            previous.name,
+            "audit-state.json.lock",
+        ]
+        assert file_snapshot(previous) == before
+
+    initialized, floor = audit.init_state_from_previous(state, {"version": 7}, previous)
+    assert (floor, initialized["max_registry_version"], len(initialized["accepted"])) == (5, 7, 2)
+    assert audit.load_state(state) == initialized
 
 
 @pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
 def test_accept_still_refuses_a_nonce_the_0_2_0_state_accepted(tmp_path, leaf):
-    # accept's other checks would take that capture again: the evidence nonce
-    # only has to match its own request, and the keyset expiry is no age limit.
+    # collect --nonce lets a new capture in this version's format reuse a nonce
+    # that 0.2.0 accepted; only the carried history refuses it as a replay.
     previous = tmp_path / "audit-state.json.0.2.0"
     carried = previous_entry(1, registry_version=7, nonce=FRESH)
     write_previous_state(previous, previous_state_document(floor=7, entries=[carried]))
     state = tmp_path / "audit-state.json"
     audit.init_state_from_previous(state, {"version": 7}, previous)
-    replayed = tmp_path / "accepted-by-0.2.0"
-    write_audit_inputs(replayed, leaf, nonce=FRESH)
+    replayed = tmp_path / "new-capture-with-the-carried-nonce"
+    collected_capture(replayed, leaf, nonce=FRESH)
+    assert json.loads((replayed / "manifest.json").read_text())["schema"] == MANIFEST_SCHEMA
+    assert json.loads((replayed / "request.json").read_text()) == capture_request(FRESH)
     before = state.read_bytes()
 
     with pytest.raises(AuditError, match="^nonce replay: this request nonce was already accepted$"):
@@ -2586,7 +2896,7 @@ def test_accept_still_refuses_a_nonce_the_0_2_0_state_accepted(tmp_path, leaf):
     assert state.read_bytes() == before
 
     fresh = tmp_path / "fresh"
-    write_audit_inputs(fresh, leaf, nonce=PREVIOUS)
+    collected_capture(fresh, leaf, nonce=PREVIOUS)
     accepted = audit.accept_audit(state, **accept_paths(fresh), now=NOW)
     assert [entry["nonce"] for entry in accepted["accepted"]] == [FRESH, PREVIOUS]
     assert accepted["accepted"][0]["tls_leaf_sha256"] is None
@@ -2660,7 +2970,7 @@ CLI_REFUSALS = {
             '"schema": "kubetee.public-snp-state/1", '
             '"synthetic-marker": 1, "synthetic-marker": 2}'
         ),
-        "error: cannot use previous state: it is not strict duplicate-free JSON\n",
+        "error: cannot use previous state: it is not a strict duplicate-free JSON object\n",
     ),
 }
 
@@ -2678,7 +2988,7 @@ def test_cli_init_state_refusals_are_fixed_errors_that_create_no_state(tmp_path,
     assert main([*argv, str(previous)]) == 2
     captured = capsys.readouterr()
     assert (captured.out, captured.err) == ("", error)
-    assert directory_snapshot(tmp_path) == before
+    assert_unchanged_but_for_the_new_state_lock(tmp_path, before)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
@@ -2986,15 +3296,17 @@ def test_instructions_bind_the_collected_leaf_in_verdict_and_accept():
     runbook_words = " ".join(runbook.split())
     skill_words = " ".join((package / "SKILL.md").read_text().split())
     for words in (runbook_words, skill_words):
-        assert "the exact size and SHA-256 that `collect` recorded" in words
         assert "`tls_leaf_sha256`" in words
-        assert STORED_LEAF_SENTENCE in words
         # The report is not a manifest entry, and the manifest authenticates nothing.
-        assert BOUND_FILES in words
+        assert BOUND_FILES_SENTENCE in words
+        assert EARLIER_CAPTURE_REFUSAL in words
         assert MANIFEST_CAVEAT_SENTENCE in words
         assert LEAF_KEY_SENTENCE in words
         assert SAME_LEAF_SENTENCE in words
         for overclaim in (
+            # A matching manifest shows which bytes collect hashed, not which
+            # connection supplied the leaf.
+            "the stored leaf is the one `collect` captured",
             "the leaf the verifier checked is the one from the evidence connection",
             "a leaf from any other handshake is rejected",
             "is the same `tls_leaf.der` the verifier read",
@@ -3003,12 +3315,26 @@ def test_instructions_bind_the_collected_leaf_in_verdict_and_accept():
         ):
             assert overclaim not in words
     assert LEAF_STRUCTURE_SENTENCE in runbook_words
+    assert CAPTURE_FORMAT_SENTENCE in runbook_words
+    assert UPGRADE_CAPTURE_SENTENCE in runbook_words
 
 
-STORED_LEAF_SENTENCE = (
-    "so the stored leaf is the one `collect` captured on the evidence connection."
+BOUND_FILES_SENTENCE = (
+    "Every bound file (request, evidence, reference, registry and leaf) must match the exact "
+    "size and SHA-256 that `collect` recorded in its manifest."
 )
-BOUND_FILES = "bound file (request, evidence, reference, registry and leaf)"
+EARLIER_CAPTURE_REFUSAL = (
+    "refuse a capture that version 0.2.0 collected, because 0.2.0 read the leaf in a separate "
+    "TLS handshake, not on the connection that carried the evidence"
+)
+CAPTURE_FORMAT_SENTENCE = (
+    "they require the manifest schema `kubetee.public-snp-capture/2` and exactly the four "
+    "`request.json` fields that this version's `collect` writes, with its `network` value."
+)
+UPGRADE_CAPTURE_SENTENCE = (
+    "Captures that 0.2.0 collected are refused by `verdict` and `accept` (steps 8 and 9) and "
+    "must be collected again with this version."
+)
 MANIFEST_CAVEAT_SENTENCE = (
     "The manifest is local bookkeeping, not authentication: it ties the files of one "
     "capture together."
@@ -3071,11 +3397,20 @@ MIGRATION_ROLLBACK_SENTENCE = (
 )
 MIGRATION_HISTORY_SENTENCES = (
     "The old accepted entries, at most 32, are carried with `tls_leaf_sha256` null, because "
-    "0.2.0 did not bind the leaf. `accept` therefore still refuses their nonces as replays, "
-    "and they rotate out first. Without them, `accept` could accept again a capture that "
-    "0.2.0 already accepted: it compares the evidence nonce only with that capture's own "
-    "`request.json`, and the only check on the evidence's time, that its keyset's "
-    "`not_after` is still in the future, does not limit how old a capture is."
+    "0.2.0 did not bind the leaf. They are carried so that `accept` keeps refusing their nonces "
+    "as replays, also in a new capture collected with `--nonce`. They rotate out first."
+)
+# The verifier's EAR time check and the keyset expiry both bound when a capture
+# is accepted; the carried nonces are justified without either.
+RETIRED_MIGRATION_CLAIMS = (
+    "the only check on the evidence's time",
+    "does not limit how old a capture is",
+    "could accept again a capture that 0.2.0 already accepted",
+)
+MIGRATION_LOCK_SENTENCE = (
+    "While it reads the old state and creates the new one, the helper holds `$STATE.lock`, the "
+    "lock that `accept` takes in 0.2.0 and in this version: it waits while an `accept` holds "
+    "that lock, and fails, creating no state, if the lock is still held after 10 seconds."
 )
 SKILL_MIGRATION_SENTENCE = (
     "If you used version 0.2.0, carry its state forward with `init-state --previous-state` "
@@ -3108,6 +3443,13 @@ def test_instructions_carry_a_0_2_0_state_forward_instead_of_bootstrapping_over_
     assert f"```text\n{MIGRATION_STATE_INIT}\n```" in runbook
     assert MIGRATION_ROLLBACK_SENTENCE in runbook_words
     assert MIGRATION_HISTORY_SENTENCES in runbook_words
+    assert MIGRATION_LOCK_SENTENCE in runbook_words
+    assert "Carry the old state forward instead, once, while no 0.2.0 `accept` runs." in (
+        runbook_words
+    )
+    for words in (runbook_words, skill_words):
+        for claim in RETIRED_MIGRATION_CLAIMS:
+            assert claim not in words
     assert SKILL_MIGRATION_SENTENCE in skill_words
     assert "A 0.2.0 state is rejected; carry it forward as step 4 describes." in runbook_words
     assert "A 0.2.0 state is rejected; carry it forward as procedure step 3 says." in skill_words
@@ -3116,3 +3458,111 @@ def test_instructions_carry_a_0_2_0_state_forward_instead_of_bootstrapping_over_
         in skill_words
     )
     assert "entries that `accept` adds record `tls_leaf_sha256`" in skill_words
+
+
+# --- A state parent that cannot be opened is an audit error ------------------
+
+STATE_PARENT_ERROR = "^cannot open the state parent directory: (NotADirectoryError|OSError)$"
+
+
+def swap_for_a_symlink(directory, moved):
+    """Move directory aside and leave a symlink to it at its old path."""
+
+    directory.rename(moved)
+    directory.symlink_to(moved.name)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+def test_init_state_refuses_a_symlinked_state_parent_with_an_audit_error(tmp_path, capsys):
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    (tmp_path / "linked").symlink_to(private.name)
+    registry = write_registry(tmp_path / "registry.json", 7)
+    state = tmp_path / "linked" / "state.json"
+    before = directory_snapshot(tmp_path)
+
+    with pytest.raises(AuditError, match=STATE_PARENT_ERROR):
+        audit.init_state(state, {"version": 7})
+    assert main(["init-state", str(state), "--registry", str(registry)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    # Not "local descriptor operation failed", the CLI's fallback for a raw OSError.
+    assert re.fullmatch("error: " + STATE_PARENT_ERROR[1:-1] + "\n", captured.err)
+
+    assert directory_snapshot(tmp_path) == before
+
+
+@pytest.mark.skipif(os.name != "posix", reason="descriptor locking requires POSIX")
+def test_init_state_from_a_previous_state_writes_nothing_through_a_swapped_parent(
+    tmp_path, monkeypatch
+):
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    previous = previous_state_with(lambda document: None)(private)
+    before = directory_snapshot(private)
+    moved = tmp_path / "moved"
+    real_load = audit._load_previous_state
+
+    def load_then_swap_the_parent(path):
+        document = real_load(path)
+        swap_for_a_symlink(private, moved)
+        return document
+
+    monkeypatch.setattr(audit, "_load_previous_state", load_then_swap_the_parent)
+    with pytest.raises(AuditError, match=STATE_PARENT_ERROR):
+        audit.init_state_from_previous(private / "audit-state.json", {"version": 7}, previous)
+
+    # The old state is untouched and no new state or temporary file exists.
+    assert_unchanged_but_for_the_new_state_lock(moved, before)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="descriptor locking requires POSIX")
+def test_accept_writes_nothing_through_a_state_parent_swapped_for_a_symlink(
+    tmp_path, monkeypatch, leaf
+):
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    state = private / "state.json"
+    audit.init_state(state, {"version": 0})
+    inputs = tmp_path / "inputs"
+    write_audit_inputs(inputs, leaf)
+    before = directory_snapshot(private)
+    moved = tmp_path / "moved"
+    real_load_state = audit.load_state
+
+    def load_then_swap_the_parent(path):
+        current = real_load_state(path)
+        swap_for_a_symlink(private, moved)
+        return current
+
+    monkeypatch.setattr(audit, "load_state", load_then_swap_the_parent)
+    with pytest.raises(AuditError, match=STATE_PARENT_ERROR):
+        audit.accept_audit(state, **accept_paths(inputs), now=NOW)
+
+    # The commit opens the parent again; the prior state bytes survive.
+    assert_unchanged_but_for_the_new_state_lock(moved, before, state_name="state.json")
+
+
+STATE_PERMISSION_SENTENCE = (
+    "The state file must keep owner-only permissions (normally 0600) in its private parent."
+)
+OLD_STATE_RULES = (
+    "(a regular file with owner-only permissions, normally 0600, in a private parent, reached "
+    "without symlinks, strict duplicate-free JSON)"
+)
+LOCK_PERMISSION_SENTENCE = (
+    "The sidecar must be owner-owned, regular and mode 0600 in the same private parent."
+)
+
+
+def test_instructions_state_the_permission_rules_the_helper_checks():
+    package = SCRIPT_DIR.parent
+    runbook_words = " ".join(
+        (package / "references" / "verification-runbook.md").read_text().split()
+    )
+    # A state file may have any owner-only mode (0400 and 0700 pass, as in 0.2.0) ...
+    assert STATE_PERMISSION_SENTENCE in runbook_words
+    assert OLD_STATE_RULES in runbook_words
+    assert "owner-only mode 0600" not in runbook_words
+    # ... while the lock sidecar must be exactly 0600.
+    assert LOCK_PERMISSION_SENTENCE in runbook_words

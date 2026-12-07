@@ -212,14 +212,15 @@ accept the capture, consume the nonce, or prove a historical accepted audit.
 Bootstrap never replaces existing state. All later audits reuse that state and
 skip this step; `accept` fails when prior state is missing.
 
-The state file must remain owner-only mode 0600 in its private parent. It is
-strict duplicate-free JSON capped at 256 KiB. Treat it as audit state, never as
-public signed registry evidence. Acceptance creates `$STATE.lock` when absent,
-or reuses the safe existing sidecar without changing its contents. The sidecar
-must be owner-owned, regular and mode 0600 in the same private parent. A newly
-created one is empty. It is private transaction bookkeeping, not a capture or
-acceptance evidence, and remains in place after success or failure. Do not
-remove it while another acceptance might hold or await its lock.
+The state file must keep owner-only permissions (normally 0600) in its private
+parent. It is strict duplicate-free JSON capped at 256 KiB. Treat it as audit
+state, never as public signed registry evidence. Acceptance creates
+`$STATE.lock` when absent, or reuses the safe existing sidecar without changing
+its contents. The sidecar must be owner-owned, regular and mode 0600 in the
+same private parent. A newly created one is empty. It is private transaction
+bookkeeping, not a capture or acceptance evidence, and remains in place after
+success or failure. Do not remove it while another acceptance might hold or
+await its lock.
 
 ### Upgrading from 0.2.0
 
@@ -255,22 +256,26 @@ Require each of these commands to exit 0. The last one prints:
 STATE-INIT max_registry_version=<floor> accepted_entries=<count> previous_max_registry_version=<old floor> carried; bootstrap is not an accepted attestation
 ```
 
-The helper reads the old state under the rules for state (an owner-only mode
-0600 regular file in a private parent, reached without symlinks, strict
-duplicate-free JSON), requires it to be valid 0.2.0 state exactly as 0.2.0
-checked it, and never modifies it. It refuses to replace an existing `$STATE`.
-It fails, creating no state, when the registry's `version` is below the old
-`max_registry_version`: the registry served now is older than the floor the
-0.2.0 state reached, so investigate rather than bootstrap without
-`--previous-state`. Otherwise the new floor is the larger of the two.
+The helper reads the old state under the rules for state (a regular file with
+owner-only permissions, normally 0600, in a private parent, reached without
+symlinks, strict duplicate-free JSON), requires it to be valid 0.2.0 state
+exactly as 0.2.0 checked it, and never modifies it. It refuses to replace an
+existing `$STATE`. While it reads the old state and creates the new one, the
+helper holds `$STATE.lock`, the lock that `accept` takes in 0.2.0 and in this
+version: it waits while an `accept` holds that lock, and fails, creating no
+state, if the lock is still held after 10 seconds. It fails, creating no state,
+when the registry's `version` is below the old `max_registry_version`: the
+registry served now is older than the floor the 0.2.0 state reached, so
+investigate rather than bootstrap without `--previous-state`. Otherwise the new
+floor is the larger of the two.
 
 The old accepted entries, at most 32, are carried with `tls_leaf_sha256` null,
-because 0.2.0 did not bind the leaf. `accept` therefore still refuses their
-nonces as replays, and they rotate out first. Without them, `accept` could
-accept again a capture that 0.2.0 already accepted: it compares the evidence
-nonce only with that capture's own `request.json`, and the only check on the
-evidence's time, that its keyset's `not_after` is still in the future, does not
-limit how old a capture is.
+because 0.2.0 did not bind the leaf. They are carried so that `accept` keeps
+refusing their nonces as replays, also in a new capture collected with
+`--nonce`. They rotate out first.
+
+Captures that 0.2.0 collected are refused by `verdict` and `accept` (steps 8
+and 9) and must be collected again with this version.
 
 ## 5. Run the structure-only input guard
 
@@ -429,8 +434,13 @@ Require `RESULT-COVERAGE PASS ... state unchanged`. Bounded evidence,
 reference, registry, request and report inputs are each capped at 4 MiB.
 `--tls-leaf` is `$RUN/tls_leaf.der`, and `--manifest` is the `manifest.json`
 that `collect` wrote. Every bound file (request, evidence, reference, registry
-and leaf) must have the exact size and SHA-256 that `collect` recorded, so the
-stored leaf is the one `collect` captured on the evidence connection.
+and leaf) must match the exact size and SHA-256 that `collect` recorded in its
+manifest. `verdict` and `accept` refuse a capture that version 0.2.0 collected,
+because 0.2.0 read the leaf in a separate TLS handshake, not on the connection
+that carried the evidence: they require the manifest schema
+`kubetee.public-snp-capture/2` and exactly the four `request.json` fields that
+this version's `collect` writes, with its `network` value. Collect such a
+capture again with this version.
 `verdict` and `accept` also require that leaf's public key to be the
 quote-bound key in the evidence: the SHA-256 of its SubjectPublicKeyInfo must
 equal both the SHA-256 of the key in the evidence's report-data statement

@@ -104,12 +104,13 @@ Run from this skill directory and invoke every runbook command with `terminal`.
    result before any helper verdict or acceptance command.
 6. **Check and accept the same result.** Run bound-input `verdict` for a
    report-only check, then `accept` with the identical inputs after exit 0.
-   Both also take collect's `tls_leaf.der` and `manifest.json` and require
-   every bound file (request, evidence, reference, registry and leaf) to have
-   the exact size and SHA-256 that `collect` recorded, so the stored leaf is
-   the one `collect` captured on the evidence connection. The manifest is
-   local bookkeeping, not authentication: it ties the files of one capture
-   together.
+   Both also take collect's `tls_leaf.der` and `manifest.json`. Every bound
+   file (request, evidence, reference, registry and leaf) must match the exact
+   size and SHA-256 that `collect` recorded in its manifest. Both refuse a
+   capture that version 0.2.0 collected, because 0.2.0 read the leaf in a
+   separate TLS handshake, not on the connection that carried the evidence:
+   collect it again with this version. The manifest is local bookkeeping, not
+   authentication: it ties the files of one capture together.
    `verdict` and `accept` also require that leaf's public key to be the
    quote-bound key in the evidence: the SHA-256 of its SubjectPublicKeyInfo
    must equal both the SHA-256 of the key in the evidence's report-data
