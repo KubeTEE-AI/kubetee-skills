@@ -4,7 +4,7 @@ description: Audit public KubeTEE AMD SEV-SNP v2 attestation evidence.
 license: MIT
 metadata:
   author: KubeTEE-AI
-  version: "0.2.0"
+  version: "0.3.0"
 compatibility: Python 3.10+ on POSIX with TLS 1.3; Rust 1.88+; source-built verifier
 allowed-tools: Read, Glob, Grep
 permissions:
@@ -49,7 +49,7 @@ authenticity, live service benchmarking, or gateway administration.
 
 Verifier source:
 `https://github.com/KubeTEE-AI/kubetee-attestation-verifier` at commit
-`6284a62d4d6d16979b29d5c33e692698090f4fef`.
+`77bb4b52c4c2595ed9c2191e4e4d31c2a07184b2`.
 The pinned upstream intentionally omits its dependency lockfile at that commit;
 this is an upstream source characteristic, not a missing package artifact. After
 verifying the exact source HEAD, copy this package's separately generated
@@ -69,14 +69,17 @@ Run from this skill directory and invoke every runbook command with `terminal`.
 1. **Build and inspect the pinned source.** Follow runbook steps 1-2. Confirm
    the full HEAD, install and hash-check the bundled lock without overwriting,
    and confirm Rust, C compiler and CMake prerequisites before requiring the
-   locked build to exit 0. Never use `--no-reference-signature`; omitting
-   `--signing-key` selects the verifier's built-in pin.
+   locked build to exit 0. Never use `--no-reference-signature` or
+   `--allow-kbs-tls-key`; omitting `--signing-key` selects the verifier's
+   built-in pin.
 2. **Collect before judging.** Run `collect` only into an absent or empty output
-   directory. Three fixed public GETs and a separate validated TLS 1.3 handshake
-   share one 20-second total deadline. The request nonce, untouched evidence and
-   reference bodies, separate DER leaf, and manifest digest/size entries are the
-   capture contract. The helper never overwrites existing bytes and anchors
-   writes against symlink/rename swaps.
+   directory. Three fixed public GETs share one 20-second total deadline, and
+   the evidence GET's validated TLS 1.3 connection also supplies the DER leaf:
+   the leaf must come from the same TLS connection as the evidence. Never
+   substitute separate fetch and handshake commands. The request nonce,
+   untouched evidence and reference bodies, DER leaf, and manifest digest/size
+   entries are the capture contract. The helper never overwrites existing bytes
+   and anchors writes against symlink/rename swaps.
 3. **Bootstrap state once, not an attestation.** On the first audit only, run
    `init-state` against the selected registry. It creates an empty accepted
    nonce history and an operator-selected registry floor; it is not a historical
@@ -99,10 +102,11 @@ Run from this skill directory and invoke every runbook command with `terminal`.
    nonce and revision, and persists only then. `ACCEPT` prints only accepted
    entry count and registry floor, never source evidence or a machine identity.
 
-`RESULT-COVERAGE PASS` and `ACCEPT` require all nine audit checks, one overall
+`RESULT-COVERAGE PASS` and `ACCEPT` require all ten audit checks, one overall
 `VERDICT PASS`, no FAIL or unexpected/duplicate status, an exact allowlisted SNP
-CHIP_ID PASS, and the guarded SNP-only registry SKIP. A missing matching active
-registry record is a rejection, not an unavailable-registry evidence gap.
+CHIP_ID PASS, the exact `tls-key-custody` PASS, and the guarded SNP-only
+registry SKIP. A missing matching active registry record is a rejection, not an
+unavailable-registry evidence gap.
 
 For a present `appraisal.ear_token`, provide the same separately pinned nonempty
 JWKS and exact nonempty issuer/profile to both the verifier and helper. The
@@ -134,19 +138,26 @@ appraisal; the pinned verifier is the authority.
 Version 0.2.0 replaces the former optional previous-nonce assertion and manual
 verifier flag with bound inputs plus this mandatory accepted-state lifecycle.
 
+Version 0.3.0 pins verifier `77bb4b5`, requires its `tls-key-custody` check
+(ten checks) and captures the TLS leaf on the connection that fetched the
+evidence.
+
 ## What a complete PASS does and does not prove
 
 At the pinned source's documented scope, PASS covers the AMD certificate chain
 and report signature; v2 quote binding of caller nonce, measurement,
 InitData/deployment configuration and keyset; signed SNP measurement/reference
 and registry history; active SNP `CHIP_ID` reference policy; and possession by
-the quote-bound, in-guest P-256 evidence key. It also compares the separately
-supplied TLS leaf's SPKI with the quote-bound keyset.
+the quote-bound, in-guest P-256 evidence key. It also compares the TLS leaf's
+SPKI with the quote-bound keyset, and `tls-key-custody` requires that leaf's key
+to be the quote-bound per-boot key itself. Because `collect` reads the evidence
+and the leaf from the same TLS connection, a custody PASS shows that this
+connection terminated inside the attested guest that generated the key, so the
+attestation cannot be replayed onto another connection.
 
-It does **not** prove that the evidence GET and TLS leaf capture shared a TLS
-session, or that a serving key signed that session's nonce. The P-256 possession
-signature covers quote report-data under the in-guest evidence key. No
-same-session guarantee is inferred from two independent validated connections.
+Custody covers only the connection this run checked: it does not prove that no
+other valid certificate exists for the name, and a client that checks only
+WebPKI may accept a different key.
 
 It does not attest TDX controls, TDX/GPU/PCK/PIID identity, backend execution,
 model weights, a particular prompt/completion, or future connections. Public

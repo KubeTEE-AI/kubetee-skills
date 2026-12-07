@@ -9,7 +9,7 @@ This file distinguishes source compatibility from an actually published client a
 | `kubetee-gateway-quickstart` | 0.1.0 | OpenAI-compatible KubeTEE client gateway | In development | Pending exact-digest approval | Not performed |
 | `kubetee-model-discovery` | 0.1.0 | Client-scoped LiteLLM model list | In development | Pending exact-digest approval | Not performed |
 | `kubetee-request-troubleshooting` | 0.1.0 | LiteLLM chat completion and streaming diagnostics | In development | Pending exact-digest approval | Not performed |
-| `kubetee-attestation-verification` | 0.2.0 | `kubetee.attestation.v2` and the independent KubeTEE verifier | In development | Pending exact-digest approval | Not performed |
+| `kubetee-attestation-verification` | 0.3.0 | `kubetee.attestation.v2` and the independent KubeTEE verifier | In development | Pending exact-digest approval | Not performed |
 
 ## Client support boundaries
 

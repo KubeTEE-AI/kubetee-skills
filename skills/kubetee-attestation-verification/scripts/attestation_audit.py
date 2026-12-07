@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import errno
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -34,7 +35,6 @@ SNP_RUNTIME = "kata-qemu-snp-runtime-rs"
 EVIDENCE_URL = "https://llm.kubetee.ai/v1/attestation?nonce={nonce}"
 REFERENCE_URL = "https://kubetee.ai/.well-known/tee-measurements.json"
 REGISTRY_URL = "https://kubetee.ai/.well-known/tee-measurements-registry.json"
-TLS_HOST = "llm.kubetee.ai"
 PUBLIC_MAX_BYTES = 4 * 1024 * 1024
 TLS_LEAF_MAX_BYTES = 1024 * 1024
 STATE_MAX_BYTES = 256 * 1024
@@ -60,6 +60,7 @@ PRESENT_EAR_PASS_RE = re.compile(
     r"PASS trustee-ear ES256 pinned-jwks issuer\+profile\+time\+AR4SI "
     r"submodules=[1-9][0-9]*\+SNP-chip-id\+launch-measurement\Z"
 )
+TLS_KEY_CUSTODY_PASS = "PASS tls-key-custody the connection key is the quote-bound per-boot key"
 REQUIRED_CHECKS = frozenset(
     {
         "protocol-label",
@@ -71,6 +72,7 @@ REQUIRED_CHECKS = frozenset(
         "snp-machine-identity",
         "registry-anti-rollback",
         "key-possession",
+        "tls-key-custody",
     }
 )
 ABSENT_EAR = "SKIP trustee-ear optional appraisal absent"
@@ -251,47 +253,99 @@ class HttpFetcher:
             raise AuditError(f"validated HTTPS fetch failed: {type(exc).__name__}") from exc
 
 
-def capture_tls_leaf(
-    host: str = TLS_HOST,
-    port: int = 443,
-    *,
-    timeout: int = TIMEOUT_SECONDS,
-    max_bytes: int = TLS_LEAF_MAX_BYTES,
-    context: ssl.SSLContext | None = None,
-    connection_factory: Callable[..., Any] = socket.create_connection,
-    deadline: Deadline | None = None,
-    clock: Callable[[], float] = time.monotonic,
-) -> bytes:
-    """Return a separately validated TLS 1.3 session's leaf DER bytes.
+def _evidence_request(nonce: str) -> tuple[str, int, bytes]:
+    """Return host, port and exact GET bytes for the fixed public evidence URL."""
 
-    This is NOT the same TLS session as the independent evidence GET and proves
-    no same-session serving-key nonce signature.
+    parsed = urllib.parse.urlsplit(EVIDENCE_URL.format(nonce=nonce))
+    host = parsed.hostname or ""
+    target = f"{parsed.path}?{parsed.query}"
+    request = (
+        f"GET {target} HTTP/1.1\r\n"
+        f"Host: {host}\r\n"
+        "Accept: application/json, application/octet-stream\r\n"
+        "Accept-Encoding: identity\r\n"
+        "User-Agent: kubetee-public-snp-audit/1\r\n"
+        "Connection: close\r\n"
+        "\r\n"
+    ).encode("ascii")
+    return host, parsed.port or 443, request
+
+
+def fetch_evidence_with_leaf(
+    nonce: str,
+    *,
+    deadline: Deadline,
+    max_bytes: int = PUBLIC_MAX_BYTES,
+    leaf_max_bytes: int = TLS_LEAF_MAX_BYTES,
+    context: ssl.SSLContext | None = None,
+    connection_factory: Callable[..., Any] | None = None,
+) -> tuple[bytes, bytes]:
+    """GET the evidence and read the server's TLS leaf on ONE validated TLS 1.3 connection.
+
+    The gateway can serve each connection from a different attested guest with
+    its own TLS key, so only the leaf of the connection that carried the
+    evidence can be compared with that evidence's quote-bound key.
     """
 
+    _require_nonce(nonce)
+    host, port, request = _evidence_request(nonce)
     tls_context = context or build_tls_context()
-    budget = deadline or Deadline(timeout, clock=clock)
-    opening_timeout = timeout if deadline is None else budget.remaining()
-    raw_socket: Any | None = None
+    connect = connection_factory or socket.create_connection
+    raw_socket: Any = None
     try:
-        raw_socket = connection_factory((host, port), timeout=opening_timeout)
-        settimeout = getattr(raw_socket, "settimeout", None)
-        if settimeout is not None:
-            settimeout(budget.remaining())
+        raw_socket = connect((host, port), timeout=deadline.remaining())
+        raw_socket.settimeout(deadline.remaining())
         with tls_context.wrap_socket(raw_socket, server_hostname=host) as tls_socket:
-            settimeout = getattr(tls_socket, "settimeout", None)
-            if settimeout is not None:
-                settimeout(budget.remaining())
+            tls_socket.settimeout(deadline.remaining())
             if tls_socket.version() != "TLSv1.3":
                 raise AuditError("public TLS connection did not negotiate TLS 1.3")
-            der = tls_socket.getpeercert(binary_form=True)
-            if not isinstance(der, bytes) or not der or len(der) > max_bytes:
+            leaf = tls_socket.getpeercert(binary_form=True)
+            if not isinstance(leaf, bytes) or not leaf or len(leaf) > leaf_max_bytes:
                 raise AuditError("TLS leaf is missing, malformed, or exceeds its byte limit")
-            return der
+            tls_socket.settimeout(deadline.remaining())
+            tls_socket.sendall(request)
+            chunks: list[bytes] = []
+            response = http.client.HTTPResponse(tls_socket, method="GET")
+            try:
+                tls_socket.settimeout(deadline.remaining())
+                response.begin()
+                if response.status != 200:
+                    raise AuditError(
+                        f"public endpoint returned HTTP {response.status}; "
+                        "redirects are not followed"
+                    )
+                content_length = response.getheader("Content-Length")
+                if content_length is not None:
+                    try:
+                        declared = int(content_length, 10)
+                    except ValueError as exc:
+                        raise AuditError(
+                            "public endpoint returned an invalid Content-Length"
+                        ) from exc
+                    if declared < 0 or declared > max_bytes:
+                        raise AuditError(f"public response exceeds the {max_bytes}-byte limit")
+                total = 0
+                while True:
+                    # Check the shared budget before every trickle read.
+                    tls_socket.settimeout(deadline.remaining())
+                    chunk = response.read(min(65536, max_bytes - total + 1))
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise AuditError(f"public response exceeds the {max_bytes}-byte limit")
+            finally:
+                response.close()
+        deadline.remaining()
+        return b"".join(chunks), leaf
     except AuditError:
         raise
         # Certificate/hostname failures intentionally have no insecure fallback.
-    except (TimeoutError, OSError, ssl.SSLError) as exc:
-        raise AuditError(f"validated TLS 1.3 leaf capture failed: {type(exc).__name__}") from exc
+    except (http.client.HTTPException, TimeoutError, OSError, ssl.SSLError) as exc:
+        raise AuditError(
+            f"validated same-connection evidence capture failed: {type(exc).__name__}"
+        ) from exc
     finally:
         close = getattr(raw_socket, "close", None)
         if close is not None:
@@ -617,7 +671,7 @@ def collect(
     *,
     nonce: str | None = None,
     fetcher: Any | None = None,
-    tls_capturer: Callable[..., bytes] | None = None,
+    evidence_capturer: Callable[..., Any] | None = None,
     stream_factory: Callable[[int, str], Any] = _capture_stream,
     clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
@@ -636,14 +690,19 @@ def collect(
     try:
         budget = Deadline(TIMEOUT_SECONDS, clock=clock)
         transport = fetcher or HttpFetcher(clock=clock)
-        leaf_capture = tls_capturer or (lambda *, deadline: capture_tls_leaf(deadline=deadline))
+        # Evidence and leaf come from one connection; never a second handshake.
+        capture_evidence = evidence_capturer or fetch_evidence_with_leaf
+        result = capture_evidence(selected_nonce, deadline=budget)
+        budget.remaining()
+        if not isinstance(result, tuple) or len(result) != 2:
+            raise AuditError("same-connection capture must return evidence and TLS leaf bytes")
+        evidence, leaf = result
+        if not isinstance(evidence, bytes) or len(evidence) > PUBLIC_MAX_BYTES:
+            raise AuditError("evidence is malformed or exceeds its byte limit")
+        if not isinstance(leaf, bytes) or not leaf or len(leaf) > TLS_LEAF_MAX_BYTES:
+            raise AuditError("TLS leaf is missing, malformed, or exceeds its byte limit")
         captures = {
-            "evidence.json": transport.fetch(
-                evidence_url,
-                max_bytes=PUBLIC_MAX_BYTES,
-                timeout=budget.remaining(),
-                deadline=budget,
-            ),
+            "evidence.json": evidence,
             "reference.json": transport.fetch(
                 REFERENCE_URL,
                 max_bytes=PUBLIC_MAX_BYTES,
@@ -656,13 +715,9 @@ def collect(
                 timeout=budget.remaining(),
                 deadline=budget,
             ),
+            "tls_leaf.der": leaf,
         }
         budget.remaining()
-        leaf = leaf_capture(deadline=budget)
-        budget.remaining()
-        if not isinstance(leaf, bytes) or not leaf or len(leaf) > TLS_LEAF_MAX_BYTES:
-            raise AuditError("TLS leaf is missing, malformed, or exceeds its byte limit")
-        captures["tls_leaf.der"] = leaf
     except BaseException as exc:
         _remove_created_capture(output_fd, created, parent_fd, output_name, created_output)
         os.close(output_fd)
@@ -677,7 +732,10 @@ def collect(
         "schema": "kubetee.public-snp-request/1",
         "nonce": selected_nonce,
         "evidence_url": evidence_url,
-        "network": "public HTTPS GETs plus a separate validated TLS 1.3 handshake",
+        "network": (
+            "evidence GET and TLS leaf on one validated TLS 1.3 connection; "
+            "reference and registry over validated HTTPS"
+        ),
     }
     files = dict(captures)
     files["request.json"] = _json_bytes(request)
@@ -796,6 +854,9 @@ def check_verdict(
             elif name == "registry-signature":
                 if line != "PASS registry-signature ed25519":
                     raise AuditError("registry-signature has an invalid pinned-verifier shape")
+            elif name == "tls-key-custody":
+                if line != TLS_KEY_CUSTODY_PASS:
+                    raise AuditError("tls-key-custody has an invalid pinned-verifier PASS shape")
             elif name not in REQUIRED_CHECKS:
                 raise AuditError(f"unexpected extra PASS check {name}")
             if name in passed:

@@ -10,11 +10,14 @@ Version 0.2.0 removes `guard --previous-nonce` and the manually asserted
 `init-state`, `state`, and `accept` implement the mandatory persistent workflow.
 The helper source and synthetic tests never build or execute the Rust verifier.
 
+Version 0.3.0 pins verifier `77bb4b5`, requires `tls-key-custody`, and has
+`collect` read the TLS leaf from the connection that fetched the evidence.
+
 ## 1. Obtain and build the reviewed source pin
 
 There is no installer or prebuilt release in this contract.
 The pinned upstream omits its dependency lockfile at commit
-`6284a62d4d6d16979b29d5c33e692698090f4fef`, so an untouched fresh clone cannot
+`77bb4b52c4c2595ed9c2191e4e4d31c2a07184b2`, so an untouched fresh clone cannot
 use `--locked` by itself. This package supplies the exact dependency lock as
 `references/verifier-Cargo.lock`.
 
@@ -30,11 +33,11 @@ git clone https://github.com/KubeTEE-AI/kubetee-attestation-verifier.git verifie
 ```
 
 ```sh
-git -C verifier-src checkout --detach 6284a62d4d6d16979b29d5c33e692698090f4fef
+git -C verifier-src checkout --detach 77bb4b52c4c2595ed9c2191e4e4d31c2a07184b2
 ```
 
 ```sh
-test "$(git -C verifier-src rev-parse HEAD)" = "6284a62d4d6d16979b29d5c33e692698090f4fef"
+test "$(git -C verifier-src rev-parse HEAD)" = "77bb4b52c4c2595ed9c2191e4e4d31c2a07184b2"
 ```
 
 ```sh
@@ -85,8 +88,9 @@ compiler, CMake, crates.io dependency access, and build exit code 0. The
 `reqwest`/`rustls` dependency path includes native `aws-lc-sys`; this is not a
 full pure-Rust build. The `sev` feature `crypto_nossl` and `jsonwebtoken`
 feature `rust_crypto` mean the build does not require an OpenSSL development
-package. Cargo 1.97.1 generated the bundled lock with `cargo
-generate-lockfile`, and a release build with the exact lock was observed on
+package. Cargo 1.97.1 generated the bundled lock with `cargo generate-lockfile`
+from upstream manifests that are byte-identical at the pinned commit, and a
+release build of the pinned commit with the exact lock was observed on
 rustc/cargo 1.97.1; `references/verifier-build-provenance.json` records that
 build provenance, not a portable binary hash or a live attestation result.
 
@@ -137,10 +141,16 @@ printf "%s\n" "$NONCE"
 Collection performs exactly these public operations on a single 20-second total
 monotonic deadline, not independent 20-second budgets:
 
-- `https://llm.kubetee.ai/v1/attestation?nonce=<64hex>`
+- one validated TLS 1.3 connection to `llm.kubetee.ai:443` that sends
+  `GET /v1/attestation?nonce=<64hex>` and also supplies the DER leaf the server
+  presented on that same connection
 - `https://kubetee.ai/.well-known/tee-measurements.json`
 - `https://kubetee.ai/.well-known/tee-measurements-registry.json`
-- a separate validated TLS 1.3 handshake to `llm.kubetee.ai:443`
+
+The evidence and the leaf come from the same TLS connection because the
+gateway can serve each connection from a different attested guest with its own
+TLS key: a leaf from a separate connection can fail `tls-key-custody`. Never
+replace `collect` with separate fetch and handshake commands.
 
 Each JSON body is capped at 4 MiB and the DER leaf at 1 MiB. HTTPS uses normal
 CA/hostname verification, requires TLS 1.3, forwards no Authorization, and
@@ -211,6 +221,10 @@ fractional seconds, an explicit timezone, and instant comparison. Expiry at
 The guard also derives whether `appraisal.ear_token` is present from these same
 evidence bytes. Structural PASS does not verify a report, AMD chain, reference,
 EAR, signature, model, output, or machine identity.
+
+The verifier takes no caller nonce: it binds the envelope's own `nonce` into the
+quote. `guard`, `verdict` and `accept` compare that nonce with yours, so never
+skip them or pass a nonce other than the one in `$RUN/request.json`.
 
 ## 6. Read the mandatory registry floor
 
@@ -298,6 +312,26 @@ valid and no EAR policy inputs are accepted. A present EAR requires the exact
 positive line instead. Duplicate/malformed SKIPs, policy supplied for absent
 EAR, or absent/mismatched evidence-versus-report EAR conditions reject.
 
+**TLS-key custody.** With the pinned verifier, `--tls-leaf` makes
+`tls-key-custody` required; an unreadable leaf path is an error (exit 2), not a
+skipped check. A passing report contains exactly this line:
+
+```text
+PASS tls-key-custody the connection key is the quote-bound per-boot key
+```
+
+A `FAIL` or `UNPROVEN` `tls-key-custody` line means the connection's key was not
+the attested key: treat the run as failed. Never add `--allow-kbs-tls-key`; it
+reports such a key as `UNPROVEN` instead of failing, and the helper rejects
+that report.
+
+A custody PASS proves that the TLS connection that served the evidence and
+`tls_leaf.der` terminated inside the attested guest that generated the key, so
+the attestation cannot be replayed onto another connection. It does not prove
+that no other valid certificate exists for the name: a client that checks only
+WebPKI may accept a different key. The guarantee holds only for the connection
+this run checked.
+
 ## 8. Bind report coverage to the exact inputs (report-only)
 
 Only after Gate 1:
@@ -321,7 +355,7 @@ pinned JWKS path as the value of `--ear-jwks`:
 Require `RESULT-COVERAGE PASS ... state unchanged`. Bounded evidence,
 reference, registry, request and report inputs are each capped at 4 MiB. The
 helper reruns the guard and requires one overall `VERDICT PASS`, no FAIL, all
-nine checks below, exactly one evidence-matched EAR outcome, and one guarded
+ten checks below, exactly one evidence-matched EAR outcome, and one guarded
 SNP-only registry SKIP:
 
 - `protocol-label`
@@ -333,9 +367,11 @@ SNP-only registry SKIP:
 - `snp-machine-identity`
 - `registry-anti-rollback`
 - `key-possession`
+- `tls-key-custody`
 
 The identity PASS must contain exact allowlisted CHIP_ID output; `UNPINNED`
-legacy output is rejected. `SKIP registry-match (no TDX backend relay in this
+legacy output is rejected. The `tls-key-custody` PASS must be the exact line
+shown in step 7. `SKIP registry-match (no TDX backend relay in this
 SNP envelope)` is admitted only because the same evidence passed the no-TDX
 guard. The pinned source may additionally emit exact `PASS registry-signature
 ed25519` and one `keyset_digest sha256:<64hex>` line. Unknown extra PASS checks,
@@ -407,8 +443,8 @@ python3 scripts/attestation_audit.py state "$STATE"
 python3 scripts/attestation_audit.py state "$STATE" --revision
 ```
 
-`ACCEPT` success covers only this bounded SNP evidence. The evidence GET and
-leaf handshake use independent connections. SPKI comparison and evidence-key
-possession do not establish a same-session serving-key nonce signature, full
-TDX/GPU/PCK coverage, model/output authenticity, or secure deployment. Do not
-commit live captures, reports, JWKS pins, measurements, identifiers or state.
+`ACCEPT` success covers only this bounded SNP evidence and the one TLS
+connection that carried it. It does not establish full TDX/GPU/PCK coverage,
+model/output authenticity, other or future connections, or secure deployment.
+Do not commit live captures, reports, JWKS pins, measurements, identifiers or
+state.
