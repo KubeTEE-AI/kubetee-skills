@@ -7,8 +7,11 @@ This file distinguishes source compatibility from an actually published client a
 | Package | Version | Runtime target | Source status | Hub publication | Client installation read-back |
 |---|---|---|---|---|---|
 | `kubetee-gateway-quickstart` | 0.1.0 | OpenAI-compatible KubeTEE client gateway | Released | On the production Skills Hub | Not performed |
+| `kubetee-gateway-quickstart` | 0.1.1 | OpenAI-compatible KubeTEE client gateway | In development | Pending exact-digest approval | Not performed |
 | `kubetee-model-discovery` | 0.1.0 | Client-scoped LiteLLM model list | Released | On the production Skills Hub | Not performed |
+| `kubetee-model-discovery` | 0.1.1 | Client-scoped LiteLLM model list | In development | Pending exact-digest approval | Not performed |
 | `kubetee-request-troubleshooting` | 0.1.0 | LiteLLM chat completion and streaming diagnostics | Released | On the production Skills Hub | Not performed |
+| `kubetee-request-troubleshooting` | 0.1.1 | LiteLLM chat completion and streaming diagnostics | In development | Pending exact-digest approval | Not performed |
 | `kubetee-attestation-verification` | 0.2.0 | `kubetee.attestation.v2` and the independent KubeTEE verifier | Released | On the production Skills Hub since 2026-11-30 | Not performed |
 | `kubetee-attestation-verification` | 0.3.0 | `kubetee.attestation.v2` and the independent KubeTEE verifier | In development | Pending exact-digest approval | Not performed |
 
@@ -17,6 +20,11 @@ file recorded publications, so their source commit, package SHA-256, Hub index
 revision and scanner report are not listed here. Published 0.2.0 has the two
 majors that 0.3.0 fixes: on the SNP path its verifier pin does not check the
 registry signature, and it compares neither the guest policy, VMPL nor TCB.
+
+The three 0.1.1 versions change only `metadata.version`. The Hub sets a
+skill's scan-passed flag only when a new version is approved, so each of the
+three 0.1.0 skills needs a new version in the same release as attestation
+0.3.0.
 
 ## Client support boundaries
 
