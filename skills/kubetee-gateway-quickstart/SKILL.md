@@ -1,0 +1,80 @@
+---
+name: kubetee-gateway-quickstart
+description: Check gateway access and run an explicit synthetic inference probe.
+license: MIT
+compatibility: Python 3.10+ with TLS 1.3; KubeTEE OpenAI-compatible client gateway
+metadata:
+  author: KubeTEE-AI
+  version: "0.1.0"
+allowed-tools: Read, Glob, Grep
+permissions:
+  - "environment: KUBETEE_API_KEY and KUBETEE_BASE_URL"
+  - "network: public KubeTEE HTTPS; custom destinations require explicit opt-in"
+---
+
+# KubeTEE Gateway Quickstart
+
+Use the packaged standard-library client to check service health, discover models visible to one client key, and optionally make a small synthetic completion. Health and discovery never imply that inference will succeed.
+
+## Prerequisites
+
+- A client-scoped key supplied by KubeTEE in `KUBETEE_API_KEY`. Never use a master, provider, or administration credential.
+- Python 3.10+. Do not install dependencies or paste the key into prompts, files, command arguments, or logs.
+- The official base is `https://llm.kubetee.ai/v1`. Do not add another API-version suffix.
+
+## Procedure
+
+Run commands from this skill directory. The client emits one compact JSON object.
+
+1. Check both root health probes and the client-scoped model list without inference:
+
+   ```bash
+   python3 scripts/kubetee_gateway.py diagnose
+   ```
+
+   Complete this step only after examining every entry in `checks`. A healthy root does not prove model discovery.
+
+2. Enumerate the current scoped IDs:
+
+   ```bash
+   python3 scripts/kubetee_gateway.py models
+   ```
+
+   Select an exact entry in `model_ids` yourself. An empty list, guessed alias, remembered alias, or model from another key is not a selection. If `model_ids` is empty or the required scoped ID is missing, request access from the service owner; never choose an arbitrary fallback.
+
+3. Only after the user explicitly approves a billable synthetic probe and supplies the exact model ID:
+
+   ```bash
+   python3 scripts/kubetee_gateway.py complete --model EXACT_SCOPED_ID
+   ```
+
+   The request is fixed to a synthetic prompt and at most 20 tokens. There are no automatic retries or resubmissions. A timeout or rejected payment does not authorize trying again.
+
+4. If streaming behavior is the specific goal, make that separately approved request:
+
+   ```bash
+   python3 scripts/kubetee_gateway.py stream --model EXACT_SCOPED_ID
+   ```
+
+   This uses SSE plus `stream_options.include_usage`. `STREAMING` requires more than one observed arrival burst; one burst is `INCONCLUSIVE`, not proof of incremental delivery.
+
+## Output handling
+
+Generated answer and reasoning text are omitted by default. Add `--show-content` only when the user explicitly wants that text printed. Preserve `requested_model` separately from header-derived `actual_model`; `unknown` means the gateway supplied no applicable routing header. Missing usage token counts are JSON `null`, not zero.
+
+Inspect HTTP status and error category before drawing conclusions. Redacted metadata, call ID, finish reason, usage, SSE event times, and premature EOF status are more useful than resending content.
+
+## Controlled development only
+
+For a deliberately controlled development gateway, use `--base-url URL --allow-custom-base`. Custom HTTP and HTTPS bases are restricted to loopback hosts. URL credentials, queries, fragments, redirects, and duplicate version paths are rejected. Never relax these checks for production.
+
+## Pitfalls
+
+- Authentication and model scope are evaluated per key; do not cache or share discovery across keys.
+- A completion is billable work. Neither `models` nor `diagnose` performs one.
+- Do not troubleshoot through backend serving, pod, model-management, or gateway-administration routes.
+- Treat `premature_eof: true`, malformed events, or an unsuccessful error object as an incomplete probe.
+
+## Verification
+
+A quickstart is complete only when the selected evidence supports the claim: health checks prove only their respective root probes, a 200 model list proves discovery for this key, and a separate completion proves only that explicit request. Report failures without repeating credentials or hidden content.

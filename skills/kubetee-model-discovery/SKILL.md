@@ -1,0 +1,76 @@
+---
+name: kubetee-model-discovery
+description: Discover and select currently served models for one client key.
+license: MIT
+compatibility: Python 3.10+ with TLS 1.3; KubeTEE OpenAI-compatible client gateway
+metadata:
+  author: KubeTEE-AI
+  version: "0.1.0"
+allowed-tools: Read, Glob, Grep
+permissions:
+  - "environment: KUBETEE_API_KEY and KUBETEE_BASE_URL"
+  - "network: public KubeTEE HTTPS; custom destinations require explicit opt-in"
+---
+
+# KubeTEE Model Discovery
+
+Discover model IDs currently visible to a specific client-scoped key, then make selection an explicit user decision. The standard-library client has no aliases, global cache, credential store, or administration behavior.
+
+## Prerequisites
+
+- Set `KUBETEE_API_KEY` to the client key for the scope being inspected. Do not print it or reuse an administrative key.
+- Use Python 3.10+ and the default `https://llm.kubetee.ai/v1` base.
+
+## Procedure
+
+Run from this skill directory:
+
+1. Get the current OpenAI-compatible list:
+
+   ```bash
+   python3 scripts/kubetee_gateway.py models
+   ```
+
+   The request is exactly `GET /v1/models` against the official gateway. A successful result has `object: list` and validated `data[].id` values; the output exposes only sanitized IDs and selected metadata.
+
+2. Read `model_ids` in the current JSON result. If the list is empty, report that no model was disclosed to this key. If `model_ids` is empty or the required scoped ID is missing, request access from the service owner; never choose an arbitrary fallback. Do not substitute a default, the first model from an earlier result, a public catalog entry, or a guessed alias.
+
+3. Present exact IDs to the user and record which one the user selected. Discovery does not test whether that model can complete a request.
+
+4. If correlation with health is useful, run:
+
+   ```bash
+   python3 scripts/kubetee_gateway.py diagnose
+   ```
+
+   This performs liveness, readiness, and model discovery, never inference. Inspect checks independently: health 200 is not model entitlement, and failed health must not erase a separately successful scoped list.
+
+5. Only when the user separately authorizes a synthetic billable check of an exact selected ID, run:
+
+   ```bash
+   python3 scripts/kubetee_gateway.py complete --model EXACT_SCOPED_ID
+   ```
+
+   Do not make this step an automatic part of discovery.
+
+## Interpreting results
+
+- `http_status: 200` and `model_ids` establish discovery for the supplied client key at that moment only.
+- Authentication, permission, invalid-request, missing-resource, cooldown, budget, server, and timeout categories remain distinct. No failure is retried automatically.
+- Repeated calls contact the gateway again; they do not reuse a cross-key or global result.
+- `call_id: unknown` means no allowed correlation header arrived. Unknown response fields and disallowed headers are discarded.
+
+## Controlled development only
+
+A custom URL requires both `--base-url` and `--allow-custom-base`. Custom HTTP and HTTPS bases are restricted to loopback hosts. This does not credential discovery: user information, query strings, fragments, redirects, and duplicated version paths remain invalid. Use custom bases only for an intentionally local test service.
+
+## Pitfalls
+
+- Public model documentation may describe a product without proving that this key can invoke it.
+- Model IDs are exact request values. Do not normalize, repair, or generate them.
+- Content is hidden unless `--show-content` is explicitly supplied to a separately approved inference command.
+- Never use model-management, reload, backend, pod, or administration APIs to make discovery succeed.
+
+## Verification
+
+Discovery is complete when the output is a successful current response and every reported ID came from that response. If selection is requested, verify that the selected value exactly matches one displayed ID and leave any inference as a separate explicit action.
