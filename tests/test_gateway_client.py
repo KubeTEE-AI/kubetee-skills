@@ -1555,7 +1555,7 @@ def test_skill_documents_are_concise_client_only_and_have_required_metadata():
         assert len(frontmatter["description"]) <= 1024
         assert frontmatter["license"] == "MIT"
         assert frontmatter["compatibility"]
-        assert frontmatter["metadata"] == {"author": "KubeTEE-AI", "version": "0.1.0"}
+        assert frontmatter["metadata"] == {"author": "KubeTEE-AI", "version": "0.1.1"}
         assert frontmatter["allowed-tools"] == "Read, Glob, Grep"
         assert [grant.split(":", 1)[0] for grant in frontmatter["permissions"]] == [
             "environment",
@@ -1606,3 +1606,16 @@ def test_compatibility_matrix_uses_the_actual_attestation_package_version():
 
     assert f"| `kubetee-attestation-verification` | {version} |" in compatibility
     assert "| `kubetee-attestation-verification` | 0.1.0 |" not in compatibility
+
+
+@pytest.mark.parametrize("name", SKILL_NAMES)
+def test_compatibility_matrix_lists_each_gateway_skill_version(name):
+    import yaml
+
+    document = (REPO_ROOT / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
+    version = yaml.safe_load(document.split("---", 2)[1])["metadata"]["version"]
+    compatibility = (REPO_ROOT / "docs" / "COMPATIBILITY.md").read_text(encoding="utf-8")
+
+    assert f"| `{name}` | {version} |" in compatibility
+    # The released version stays listed as what the Hub serves.
+    assert f"| `{name}` | 0.1.0 |" in compatibility

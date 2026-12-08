@@ -1,7 +1,7 @@
 {
   "schema": "kubetee.verifier-build-provenance/1",
   "upstream_url": "https://github.com/KubeTEE-AI/kubetee-attestation-verifier",
-  "upstream_commit": "6284a62d4d6d16979b29d5c33e692698090f4fef",
+  "upstream_commit": "9f286f141c34b9c8792a64f95e591b217fa8196d",
   "upstream_cargo_lock_present": false,
   "upstream_license": "Apache-2.0",
   "upstream_license_path": "LICENSE",
@@ -10,7 +10,8 @@
     "filename": "verifier-Cargo.lock",
     "sha256": "9badc5ce0d907e8cf5615fef2bc5a22081a4a432af820ad255ff14f778cdc3d8",
     "generation_command": "cargo generate-lockfile",
-    "cargo_version": "1.97.1"
+    "cargo_version": "1.97.1",
+    "generated_at_upstream_commit": "6284a62d4d6d16979b29d5c33e692698090f4fef"
   },
   "build": {
     "command": "cargo build --release --locked",
