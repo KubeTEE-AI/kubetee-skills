@@ -31,7 +31,7 @@ or a copied upstream source file. Cargo 1.97.1 generated it with
 `cargo generate-lockfile` from
 `https://github.com/KubeTEE-AI/kubetee-attestation-verifier` at commit
 `6284a62d4d6d16979b29d5c33e692698090f4fef`. The package now pins commit
-`1316e4b63d2b0476908e275a88ebbf22a4d5a735`. Neither commit has an upstream
+`7575cdcc08615c583d296a5197db6b96b77f4d55`. Neither commit has an upstream
 `Cargo.lock`, and both workspace manifests (`Cargo.toml` and
 `kubetee-ea/Cargo.toml`) are byte-identical at the two commits, so the lock
 applies unchanged. A `cargo build --release --locked` of the pinned commit with
@@ -40,7 +40,7 @@ The exact lock, upstream manifest digest, generation command and commit, and
 build-use contract are recorded in the adjacent `verifier-build-provenance.json`.
 
 The upstream verifier and workspace members are Apache-2.0 licensed, from its
-[`LICENSE` at the pinned commit](https://github.com/KubeTEE-AI/kubetee-attestation-verifier/blob/1316e4b63d2b0476908e275a88ebbf22a4d5a735/LICENSE),
+[`LICENSE` at the pinned commit](https://github.com/KubeTEE-AI/kubetee-attestation-verifier/blob/7575cdcc08615c583d296a5197db6b96b77f4d55/LICENSE),
 which is unchanged since the lock-generation commit.
 This generated lock record does not replace that license or change the client
 package's original-source licensing.

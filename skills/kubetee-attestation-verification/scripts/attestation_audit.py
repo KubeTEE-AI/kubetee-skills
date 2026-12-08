@@ -38,7 +38,11 @@ PUBLIC_MAX_BYTES = 4 * 1024 * 1024
 TLS_LEAF_MAX_BYTES = 1024 * 1024
 STATE_MAX_BYTES = 256 * 1024
 STATE_NONCE_CAP = 32
-STATE_SCHEMA = "kubetee.public-snp-state/2"
+STATE_SCHEMA = "kubetee.public-snp-state/3"
+# An unreleased 0.3.0 candidate wrote /2 without the reference-version floor,
+# and its init-state took the registry floor from an unauthenticated
+# registry. Nothing reads it: its floors cannot be trusted.
+UNRELEASED_STATE_SCHEMA = "kubetee.public-snp-state/2"
 # The 0.2.0 helper's state, which init-state --previous-state carries forward.
 PREVIOUS_STATE_SCHEMA = "kubetee.public-snp-state/1"
 # 0.2.0's collect wrote kubetee.public-snp-capture/1 and read the leaf in a
@@ -168,7 +172,7 @@ VMPL_PASS = "PASS snp-vmpl 0 equals the signed vmpl"
 TCB_PASS_RE = re.compile(
     rf"PASS snp-tcb-minimum reported_tcb bootloader={_SPL} tee={_SPL} snp={_SPL} "
     rf"microcode={_SPL} >= signed minimum bootloader={_SPL} tee={_SPL} snp={_SPL} "
-    rf"microcode={_SPL}\Z"
+    rf"microcode={_SPL}; committed_tcb, launch_tcb and current_tcb also meet it\Z"
 )
 # The signed reference fields the helper checks before any verifier run.
 REFERENCE_SCHEMA = "kubetee.tee-measurements/2"
@@ -186,6 +190,8 @@ POLICY_FIELDS = frozenset(
     }
 )
 TCB_FIELDS = ("bootloader", "tee", "snp", "microcode")
+# Every TCB version the AMD report signature covers; each is held to the minimum.
+TCB_VERSIONS = ("reported_tcb", "committed_tcb", "launch_tcb", "current_tcb")
 
 
 class AuditError(Exception):
@@ -757,7 +763,7 @@ def _check_reference_header(reference: dict[str, Any], now: datetime) -> int:
 
 
 def _check_snp_platform(evidence: dict[str, Any], reference: dict[str, Any]) -> None:
-    """Hold the report's policy, VMPL and reported TCB to the signed reference.
+    """Hold the report's policy, VMPL and every TCB version to the signed reference.
 
     The AMD report signature covers these report fields, and the pinned
     verifier makes the same comparisons; this repeats them on the same bytes as
@@ -809,14 +815,16 @@ def _check_snp_platform(evidence: dict[str, Any], reference: dict[str, Any]) -> 
     minimum = _object_at(reference, ("snp", "tcb"))
     if set(minimum) != {"source", *TCB_FIELDS} or not isinstance(minimum["source"], str):
         raise AuditError("reference snp.tcb must have exactly source and the four SPL fields")
-    reported = _object_at(report, ("reported_tcb",))
-    if reported.get("fmc") is not None:
-        raise AuditError("evidence reported_tcb has an fmc SPL the reference has no minimum for")
-    for name in TCB_FIELDS:
-        if not _spl(minimum[name]) or not _spl(reported.get(name)):
-            raise AuditError("reported_tcb and reference snp.tcb SPLs must be integers 0..255")
-        if reported[name] < minimum[name]:
-            raise AuditError("evidence reported_tcb is below the signed snp.tcb minimum")
+    for version in TCB_VERSIONS:
+        tcb = _object_at(report, (version,))
+        if tcb.get("fmc") is not None:
+            raise AuditError(f"evidence {version} has an fmc SPL the reference has no minimum for")
+        # Component by component: a higher earlier SPL never excuses a lower later one.
+        for name in TCB_FIELDS:
+            if not _spl(minimum[name]) or not _spl(tcb.get(name)):
+                raise AuditError(f"{version} and reference snp.tcb SPLs must be integers 0..255")
+            if tcb[name] < minimum[name]:
+                raise AuditError(f"evidence {version} is below the signed snp.tcb minimum")
 
 
 def validate_evidence(
@@ -1342,6 +1350,11 @@ def _validate_state(
     if not isinstance(state, dict):
         raise AuditError("audit state must exactly match the production state schema")
     if state.get("schema") != schema:
+        if schema == STATE_SCHEMA and state.get("schema") == UNRELEASED_STATE_SCHEMA:
+            raise AuditError(
+                "audit state schema kubetee.public-snp-state/2 is from an unreleased 0.3.0 "
+                "candidate and is not read; bootstrap a new state (runbook step 4)"
+            )
         raise AuditError("audit state schema is missing or unsupported")
     if set(state) != top_fields:
         raise AuditError("audit state must exactly match the production state schema")

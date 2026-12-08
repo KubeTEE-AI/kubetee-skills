@@ -49,7 +49,7 @@ authenticity, live service benchmarking, or gateway administration.
 
 Verifier source:
 `https://github.com/KubeTEE-AI/kubetee-attestation-verifier` at commit
-`1316e4b63d2b0476908e275a88ebbf22a4d5a735`.
+`7575cdcc08615c583d296a5197db6b96b77f4d55`.
 The pinned upstream intentionally omits its dependency lockfile at that commit;
 this is an upstream source characteristic, not a missing package artifact. After
 verifying the exact source HEAD, copy this package's separately generated
@@ -105,7 +105,9 @@ one call is gone in the next.
    also applies the verifier's platform rules to the same bytes: an active
    reference of the published schema that is already valid, the report's guest
    policy equal to the signed one with debug and migration agent off, VMPL 0,
-   and a reported TCB at or above the signed minimum. It verifies no signature
+   and every AMD-signed TCB version (`reported_tcb`, `committed_tcb`,
+   `launch_tcb`, `current_tcb`) at or above the signed minimum, component by
+   component. It verifies no signature
    or cryptographic evidence.
 5. **Apply the saved floors and require real verifier exit 0.** Query `state
    --revision` and `state --reference-version`, and pass the two values to
@@ -179,14 +181,14 @@ appraisal; the pinned verifier is the authority.
 Version 0.2.0 replaces the former optional previous-nonce assertion and manual
 verifier flag with bound inputs plus this mandatory accepted-state lifecycle.
 
-Version 0.3.0 pins verifier `1316e4b`, requires fifteen checks and captures
+Version 0.3.0 pins verifier `7575cdc`, requires fifteen checks and captures
 the TLS leaf on the connection that fetched the evidence. The new checks are
 `tls-key-custody`, `registry-signature` (now checked on the SNP path too),
 `reference-anti-rollback`, `snp-guest-policy`, `snp-vmpl` and
 `snp-tcb-minimum`. The pin also brings two verifier rules the helper does not
 check itself: SNP release membership and keyset-bound v2 contexts (next
 section). `verdict` and `accept` now also take the collected leaf and
-manifest. State schema `kubetee.public-snp-state/2` adds a reference-version
+manifest. State schema `kubetee.public-snp-state/3` adds a reference-version
 floor, and entries that `accept` adds record `tls_leaf_sha256` and
 `reference_version`. `init-state` no longer reads a registry. A 0.2.0 state is
 rejected; carry it forward as procedure step 3 says.
@@ -199,9 +201,10 @@ InitData/deployment configuration and keyset; signed SNP measurement/reference
 and registry history, each with a verified Ed25519 signature and a version at
 or above the saved floor; an active reference already valid at verification
 time; active SNP `CHIP_ID` reference policy; a guest policy equal to the
-signed one with debugging and a migration agent disabled; VMPL 0; a reported
-TCB at or above the signed minimum, with a VCEK whose TCB and hardware-ID
-extensions certify those exact values; and possession by the quote-bound,
+signed one with debugging and a migration agent disabled; VMPL 0; reported,
+committed, launch and current TCB versions each at or above the signed
+minimum, with a VCEK whose TCB and hardware-ID extensions certify the reported
+TCB's exact values; and possession by the quote-bound,
 in-guest P-256 evidence key. It also compares the TLS leaf's
 SPKI with the quote-bound keyset, and `tls-key-custody` requires that leaf's key
 to be the quote-bound per-boot key itself. Because `collect` reads the evidence
@@ -231,7 +234,8 @@ context fails.
 It does not attest TDX controls, TDX/GPU/PCK/PIID identity, backend execution,
 model weights, a particular prompt/completion, or future connections. At this
 pin it does not check VCEK revocation (no CRL), does not support VLEK-signed
-reports, does not compare `family_id`, `image_id` or `guest_svn`, and refuses
+reports, does not compare `family_id`, `image_id`, `guest_svn` or
+`platform_info` (SMT, TSME and the other platform flags), and refuses
 rather than judges a report with an FMC TCB component, for which the
 reference has no minimum. Public
 captures still contain stable terms and identifiers: never commit them, their
@@ -241,8 +245,17 @@ manifests, reports, measurements, CHIP_ID values, or live fixtures.
 
 - Original AMD contract: [SEV Secure Nested Paging Firmware ABI Specification](https://www.amd.com/content/dam/amd/en/documents/developer/56860.pdf).
 - Timestamp grammar: [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339.html); comparisons use instants and expire at `not_after <= now`.
-- Concrete commands, all capture filenames, EAR flags, exact allowed output and
-  state recovery limits are in the runbook.
+- Concrete commands, all capture filenames, EAR flags and exact allowed output
+  are in the runbook, and state recovery limits are in the runbook (step 10):
+  how to recognize a wrong floor (for example one a forged registry set in
+  0.2.0) and bootstrap again with verified floors, losing the accepted nonce
+  history.
+- The reference checks are strict: `snp.policy` must have exactly its six
+  published keys and `snp.tcb` exactly its five, so if the signed document
+  gains a key every client at this version fails until updated. A CDN edge
+  still serving an older reference after a newer one was accepted gives a
+  transient `reference-anti-rollback` FAIL; collect again rather than
+  lowering the floor.
 - The test suite is synthetic/offline only. It does not exercise public
   endpoints, build or execute the Rust verifier, check real evidence, or
   establish live service behavior. Cryptographic authentication remains the

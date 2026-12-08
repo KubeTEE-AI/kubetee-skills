@@ -67,7 +67,7 @@ TCB_NAMES = ("bootloader", "tee", "snp", "microcode")
 TLS_KEY_CUSTODY_PASS = "PASS tls-key-custody the connection key is the quote-bound per-boot key"
 # Synthetic: the verifier recomputes the real digest over JCS(keyset).
 KEYSET_DIGEST = "sha256:" + "cd" * 32
-VERIFIER_COMMIT = "1316e4b63d2b0476908e275a88ebbf22a4d5a735"
+VERIFIER_COMMIT = "7575cdcc08615c583d296a5197db6b96b77f4d55"
 # The bundled lock was generated at the previous pin; both upstream workspace
 # manifests are byte-identical at VERIFIER_COMMIT.
 LOCK_GENERATION_COMMIT = "6284a62d4d6d16979b29d5c33e692698090f4fef"
@@ -127,6 +127,9 @@ def make_evidence():
                     "policy": GUEST_POLICY,
                     "vmpl": 0,
                     "reported_tcb": dict(REPORTED_TCB),
+                    "committed_tcb": dict(REPORTED_TCB),
+                    "launch_tcb": dict(REPORTED_TCB),
+                    "current_tcb": dict(REPORTED_TCB),
                 },
             }
         },
@@ -205,7 +208,10 @@ def healthy_report(*, registry_version=7, reference_version=REFERENCE_VERSION):
             "debug and migrate_ma disabled"
         ),
         "snp-vmpl": "PASS snp-vmpl 0 equals the signed vmpl",
-        "snp-tcb-minimum": (f"PASS snp-tcb-minimum reported_tcb {tcb} >= signed minimum {tcb}"),
+        "snp-tcb-minimum": (
+            f"PASS snp-tcb-minimum reported_tcb {tcb} >= signed minimum {tcb}; "
+            "committed_tcb, launch_tcb and current_tcb also meet it"
+        ),
         "registry-signature": "PASS registry-signature ed25519",
         "registry-anti-rollback": (
             f"PASS registry-anti-rollback chain-links revision {registry_version} "
@@ -1675,7 +1681,8 @@ def pinned_verifier_report(reference_measurement):
         "PASS snp-vmpl 0 equals the signed vmpl",
         (
             "PASS snp-tcb-minimum reported_tcb bootloader=12 tee=0 snp=30 microcode=88 "
-            ">= signed minimum bootloader=12 tee=0 snp=30 microcode=88"
+            ">= signed minimum bootloader=12 tee=0 snp=30 microcode=88; "
+            "committed_tcb, launch_tcb and current_tcb also meet it"
         ),
         "PASS registry-signature ed25519",
         "PASS registry-anti-rollback chain-links revision 7 transition "
@@ -2614,7 +2621,7 @@ def test_init_state_carries_a_0_2_0_floor_and_its_accepted_nonces(tmp_path, prev
     assert carried_floor == previous_floor
     # The larger floor wins; 0.2.0 bound no leaf, so its entries carry none.
     assert initialized == {
-        "schema": "kubetee.public-snp-state/2",
+        "schema": "kubetee.public-snp-state/3",
         "max_registry_version": 7,
         "max_reference_version": 0,
         "accepted": [
@@ -3096,7 +3103,7 @@ def test_cli_init_state_records_only_the_operator_floors(tmp_path, capsys):
         "bootstrap is not an accepted attestation\n"
     )
     assert audit.load_state(state) == {
-        "schema": "kubetee.public-snp-state/2",
+        "schema": "kubetee.public-snp-state/3",
         "max_registry_version": 7,
         "max_reference_version": 74,
         "accepted": [],
@@ -3878,6 +3885,17 @@ def test_guard_messages_never_repeat_reference_or_report_content():
             "(no reference supplied)"
         ),
         "PASS snp-tcb-minimum reported_tcb bootloader=12 tee=0 snp=30 microcode=88",
+        # Review 6: 1316e4b's line, which held only reported_tcb to the minimum.
+        (
+            "PASS snp-tcb-minimum reported_tcb bootloader=12 tee=0 snp=30 microcode=88 "
+            ">= signed minimum bootloader=12 tee=0 snp=30 microcode=88"
+        ),
+        # Review 6: what the verifier prints for an unauthenticated reference.
+        "PASS snp-vmpl 0 equals the unauthenticated reference vmpl",
+        (
+            "PASS snp-guest-policy 0x0000000000030000 equals the unauthenticated reference "
+            "guest_policy; debug and migrate_ma disabled"
+        ),
         "PASS registry-anti-rollback chain-links revision 7 transition "
         + "ab" * 32
         + " floor None",
@@ -4120,3 +4138,92 @@ def test_instructions_state_the_review_5_contract():
     for text in (words, skill):
         assert "does not check VCEK revocation (no CRL)" in text
         assert "VLEK" in text
+
+
+# Review 6: every AMD-signed TCB version, a per-component compare, and the
+# unreleased /2 state.
+
+
+@pytest.mark.parametrize("version", ["committed_tcb", "launch_tcb", "current_tcb"])
+def test_guard_holds_every_signed_tcb_version_to_the_minimum(version):
+    # A guest launched under older firmware and hot-updated: launch_tcb is older.
+    evidence = make_evidence()
+    snp_report(evidence)[version]["snp"] = 29
+    with pytest.raises(
+        AuditError, match=f"^evidence {version} is below the signed snp.tcb minimum$"
+    ):
+        guard(evidence)
+    evidence = make_evidence()
+    snp_report(evidence)[version]["fmc"] = 1
+    with pytest.raises(
+        AuditError,
+        match=f"^evidence {version} has an fmc SPL the reference has no minimum for$",
+    ):
+        guard(evidence)
+    evidence = make_evidence()
+    del snp_report(evidence)[version]
+    with pytest.raises(AuditError, match=f"^{version} must be a JSON object$"):
+        guard(evidence)
+
+
+def test_a_higher_earlier_tcb_component_never_excuses_a_lower_later_one():
+    # (12, 0, 30, 88) is lexicographically above (11, 0, 31, 0), yet snp 30 < 31.
+    reference = reference_with(lambda r: r["snp"]["tcb"].update(bootloader=11, snp=31, microcode=0))
+    with pytest.raises(
+        AuditError, match="^evidence reported_tcb is below the signed snp.tcb minimum$"
+    ):
+        guard(reference=reference)
+    reference = reference_with(lambda r: r["snp"]["tcb"].update(bootloader=0, tee=1))
+    with pytest.raises(AuditError, match="is below the signed snp.tcb minimum$"):
+        guard(reference=reference)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+def test_a_state_from_the_unreleased_0_3_0_candidate_is_refused(tmp_path, leaf):
+    # d9ffbd4 wrote /2 with a registry floor taken from an unauthenticated
+    # registry and no reference floor. Its schema id is not reused.
+    state = tmp_path / "state.json"
+    state.write_text(
+        json.dumps(
+            {
+                "schema": "kubetee.public-snp-state/2",
+                "max_registry_version": 3,
+                "accepted": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    state.chmod(0o600)
+    message = (
+        "audit state schema kubetee.public-snp-state/2 is from an unreleased 0.3.0 "
+        "candidate and is not read; bootstrap a new state (runbook step 4)"
+    )
+    with pytest.raises(AuditError, match="^" + re.escape(message) + "$"):
+        audit.load_state(state)
+    inputs = tmp_path / "inputs"
+    write_audit_inputs(inputs, leaf)
+    before = state.read_bytes()
+    with pytest.raises(AuditError, match=re.escape(message)):
+        audit.accept_audit(state, **accept_paths(inputs), now=NOW)
+    assert state.read_bytes() == before
+    # Nor is it a 0.2.0 state to carry forward.
+    with pytest.raises(AuditError, match="^cannot use previous state: "):
+        audit.init_state_from_previous(tmp_path / "new.json", state)
+
+
+def test_instructions_state_the_review_6_contract():
+    package = SCRIPT_DIR.parent
+    runbook = " ".join((package / "references" / "verification-runbook.md").read_text().split())
+    skill = " ".join((package / "SKILL.md").read_text().split())
+    # A poisoned 0.2.0 floor has a documented recovery.
+    assert "## 10. Recover a state whose floor is wrong" in runbook
+    assert "the accepted nonce history is lost" in runbook
+    assert "state recovery limits are in the runbook (step 10)" in skill
+    # The strict reference checks and their consequences.
+    for words in (runbook, skill):
+        assert "exactly its six published keys" in words
+        assert "transient" in words
+        assert "`platform_info`" in words
+        assert "`launch_tcb`" in words
+    assert "kubetee.public-snp-state/3" in runbook
+    assert "kubetee.public-snp-state/3" in skill

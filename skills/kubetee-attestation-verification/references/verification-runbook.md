@@ -17,23 +17,26 @@ Version 0.2.0 removes `guard --previous-nonce` and the manually asserted
 `init-state`, `state`, and `accept` implement the mandatory persistent workflow.
 The helper source and synthetic tests never build or execute the Rust verifier.
 
-Version 0.3.0 pins verifier `1316e4b`, requires fifteen checks, and has
+Version 0.3.0 pins verifier `7575cdc`, requires fifteen checks, and has
 `collect` read the TLS leaf from the connection that fetched the evidence.
 The pin admits SNP reports by signed release membership, requires keyset-bound
 v2 contexts, always checks the registry's Ed25519 signature, compares the
 report's guest policy, VMPL and reported TCB with the signed reference, and
 enforces a floor for the reference's own `version` (step 8). `verdict` and
 `accept` take the collected leaf and manifest. State schema
-`kubetee.public-snp-state/2` records the leaf digest and the reference version
+`kubetee.public-snp-state/3` records the leaf digest and the reference version
 of each accepted entry, and keeps a reference-version floor next to the
 registry floor. `init-state` reads no document. A 0.2.0 state is rejected;
-carry it forward as step 4 describes.
+carry it forward as step 4 describes. Schema `kubetee.public-snp-state/2` was
+written only by an unreleased 0.3.0 candidate, whose `init-state` took the
+registry floor from an unauthenticated registry: it is refused and not
+migrated, so bootstrap a new state in its place.
 
 ## 1. Obtain and build the reviewed source pin
 
 There is no installer or prebuilt release in this contract.
 The pinned upstream omits its dependency lockfile at commit
-`1316e4b63d2b0476908e275a88ebbf22a4d5a735`, so an untouched fresh clone cannot
+`7575cdcc08615c583d296a5197db6b96b77f4d55`, so an untouched fresh clone cannot
 use `--locked` by itself. This package supplies the exact dependency lock as
 `references/verifier-Cargo.lock`.
 
@@ -49,11 +52,11 @@ git clone https://github.com/KubeTEE-AI/kubetee-attestation-verifier.git verifie
 ```
 
 ```sh
-git -C verifier-src checkout --detach 1316e4b63d2b0476908e275a88ebbf22a4d5a735
+git -C verifier-src checkout --detach 7575cdcc08615c583d296a5197db6b96b77f4d55
 ```
 
 ```sh
-test "$(git -C verifier-src rev-parse HEAD)" = "1316e4b63d2b0476908e275a88ebbf22a4d5a735"
+test "$(git -C verifier-src rev-parse HEAD)" = "7575cdcc08615c583d296a5197db6b96b77f4d55"
 ```
 
 ```sh
@@ -285,6 +288,10 @@ refusing their nonces as replays, also in a new capture collected with
 Captures that 0.2.0 collected are refused by `verdict` and `accept` (steps 8
 and 9) and must be collected again with this version.
 
+0.2.0 did not check the registry signature on the SNP path, so its floor can
+be one a forged registry set. `--previous-state` carries the floor unchanged.
+If every later run fails as step 10 describes, recover there.
+
 ## 5. Run the structure-only input guard
 
 ```sh
@@ -303,10 +310,17 @@ reference must be schema `kubetee.tee-measurements/2` with status `active`, a
 u64 `version` and a `not_before` that is not in the future. The report's guest
 policy must equal the reference's `snp.policy.guest_policy`, with the debug
 (bit 19) and migration-agent (bit 18) bits clear, and its VMPL must be 0. Each
-`reported_tcb` SPL (bootloader, TEE, SNP, microcode) must be at least the
-reference's `snp.tcb` minimum, and a report with an FMC SPL is refused,
-because the reference has no minimum for it. Its messages repeat no document
-content. It parses
+SPL (bootloader, TEE, SNP, microcode) of each AMD-signed TCB version
+(`reported_tcb`, `committed_tcb`, `launch_tcb` and `current_tcb`) must be at
+least the reference's `snp.tcb` minimum, compared component by component: a
+guest launched under older firmware and then updated fails on its
+`launch_tcb`. A report with an FMC SPL is refused, because the reference has
+no minimum for it. Its messages repeat no document content.
+
+These checks are strict on purpose, and so are the verifier's. `snp.policy`
+must have exactly its six published keys and `snp.tcb` exactly its five: if
+the signed document gains a key, every client at this version fails until it
+is updated. Do not loosen the check locally; report it. It parses
 `keyset.not_after` using uppercase `T`, `Z` or `+/-HH:MM`, optional legitimate
 fractional seconds, an explicit timezone, and instant comparison. Expiry at
 `not_after <= now` rejects. See [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339.html).
@@ -502,7 +516,7 @@ PASS reference-signature ed25519
 PASS reference-anti-rollback version <reference version> status active not_before <reference not_before> floor Some(<n>)
 PASS snp-guest-policy 0x<report policy, 16 hex> equals the signed guest_policy; debug and migrate_ma disabled
 PASS snp-vmpl 0 equals the signed vmpl
-PASS snp-tcb-minimum reported_tcb bootloader=<b> tee=<t> snp=<s> microcode=<m> >= signed minimum bootloader=<b> tee=<t> snp=<s> microcode=<m>
+PASS snp-tcb-minimum reported_tcb bootloader=<b> tee=<t> snp=<s> microcode=<m> >= signed minimum bootloader=<b> tee=<t> snp=<s> microcode=<m>; committed_tcb, launch_tcb and current_tcb also meet it
 PASS registry-signature ed25519
 PASS registry-anti-rollback chain-links revision <registry version> transition <64 hex> floor Some(<n>)
 ```
@@ -513,7 +527,16 @@ values the evidence report's, and the minimum the reference's `snp.tcb`. These
 are the versions `accept` records, so a version the verifier did not
 authenticate is never persisted. A registry whose signature fails gives
 `FAIL registry-signature` and `SKIP registry-anti-rollback
-registry-unauthenticated`, which the helper rejects.
+registry-unauthenticated`, which the helper rejects. With a reference whose
+signature failed, the verifier says `unauthenticated reference` instead of
+`signed` in the guest-policy, VMPL and TCB lines, and the helper rejects those
+lines too.
+
+A floor is a floor: a CDN edge that still serves reference version N-1 after
+you accepted version N gives `FAIL reference-anti-rollback: reference version
+N-1 is below the verifier's accepted floor N`. That FAIL is transient. Do not
+lower the floor: collect again later, until the edge serves the current
+document.
 
 The identity PASS must contain exact allowlisted CHIP_ID output; `UNPINNED`
 legacy output is rejected. The `tls-key-custody` PASS must be the exact line
@@ -629,8 +652,47 @@ It prints
 connection that carried it. It does not establish full TDX/GPU/PCK coverage,
 model/output authenticity, other or future connections, or secure deployment.
 At this pin the verifier does not check VCEK revocation (no CRL), does not
-support VLEK-signed reports, does not compare `family_id`, `image_id` or
-`guest_svn`, and has no minimum for TCB components other than the four above;
+support VLEK-signed reports, does not compare `family_id`, `image_id`,
+`guest_svn` or `platform_info` (SMT, TSME and the other platform flags), and
+has no minimum for TCB components other than the four above;
 `--kds=false` uses the AMD chain the evidence carries.
 Do not commit live captures, reports, JWKS pins, measurements, identifiers or
 state.
+
+## 10. Recover a state whose floor is wrong
+
+A floor can be wrong only when something other than a verified `accept`
+raised it: a 0.2.0 state carried forward after 0.2.0 persisted a forged
+registry version, or a floor an operator passed to `init-state` by mistake.
+Recognize it:
+
+- every verifier run against freshly collected genuine documents fails with
+  `FAIL registry-anti-rollback: registry rejected: anti-rollback: served
+  revision <N> is below the verifier's accepted floor <F>` (or the
+  `reference-anti-rollback` equivalent), and
+- `state "$STATE" --revision` (or `--reference-version`) prints that `<F>`,
+  which is above any version the publisher has signed. A forged 0.2.0 floor
+  is typically 18446744073709551615.
+
+A transient CDN FAIL (step 8) looks similar but clears on a later capture;
+this does not. Recover only after establishing the right floors yourself:
+
+1. Collect a new capture (step 3) and run the verifier on it (step 7) with
+   `--min-revision 0 --min-reference-version 0`. Require exit 0. Its
+   signature-checked `PASS registry-anti-rollback ... revision <N>` and
+   `PASS reference-anti-rollback version <M>` lines name the current signed
+   versions. Compare them with a source you trust independently, for example
+   an earlier accepted state of your own.
+2. Move the wrong state aside in the same private directory, under a new name
+   (check first that the new name does not exist), and keep it for your own
+   records.
+3. Bootstrap a new state with the floors you established:
+
+```sh
+python3 scripts/attestation_audit.py init-state "$STATE" --min-revision "$MIN_REVISION" --min-reference-version "$MIN_REFERENCE_VERSION"
+```
+
+Then continue from step 5 with a new capture. Recovery has a limit: the
+accepted nonce history is lost. The new state does not refuse the old state's nonces as replays, so
+never reuse a nonce, and keep letting `collect` generate fresh ones. The
+`$STATE.lock` sidecar stays in place and is reused.
