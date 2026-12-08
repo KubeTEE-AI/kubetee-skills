@@ -67,7 +67,7 @@ TCB_NAMES = ("bootloader", "tee", "snp", "microcode")
 TLS_KEY_CUSTODY_PASS = "PASS tls-key-custody the connection key is the quote-bound per-boot key"
 # Synthetic: the verifier recomputes the real digest over JCS(keyset).
 KEYSET_DIGEST = "sha256:" + "cd" * 32
-VERIFIER_COMMIT = "7575cdcc08615c583d296a5197db6b96b77f4d55"
+VERIFIER_COMMIT = "9f286f141c34b9c8792a64f95e591b217fa8196d"
 # The bundled lock was generated at the previous pin; both upstream workspace
 # manifests are byte-identical at VERIFIER_COMMIT.
 LOCK_GENERATION_COMMIT = "6284a62d4d6d16979b29d5c33e692698090f4fef"
@@ -1745,6 +1745,11 @@ BROKEN_REFERENCE_MEASUREMENT = {
     "no-digest": release_pass(IMAGE + "tag"),
     "no-tuple-suffix": "PASS reference-measurement signed release entry " + IMAGE + "tag" + DIGEST,
     "double-space": RELEASE_ENTRY_PASS.replace(" entry ", " entry  "),
+    # Review 6: the verifier names a release entry of a reference no pinned
+    # key authenticated; that line never stands in for the signed one.
+    "unauthenticated-release-entry": RELEASE_ENTRY_PASS.replace(
+        " signed release entry ", " unauthenticated reference release entry "
+    ),
 }
 
 

@@ -49,7 +49,7 @@ authenticity, live service benchmarking, or gateway administration.
 
 Verifier source:
 `https://github.com/KubeTEE-AI/kubetee-attestation-verifier` at commit
-`7575cdcc08615c583d296a5197db6b96b77f4d55`.
+`9f286f141c34b9c8792a64f95e591b217fa8196d`.
 The pinned upstream intentionally omits its dependency lockfile at that commit;
 this is an upstream source characteristic, not a missing package artifact. After
 verifying the exact source HEAD, copy this package's separately generated
@@ -181,7 +181,7 @@ appraisal; the pinned verifier is the authority.
 Version 0.2.0 replaces the former optional previous-nonce assertion and manual
 verifier flag with bound inputs plus this mandatory accepted-state lifecycle.
 
-Version 0.3.0 pins verifier `7575cdc`, requires fifteen checks and captures
+Version 0.3.0 pins verifier `9f286f1`, requires fifteen checks and captures
 the TLS leaf on the connection that fetched the evidence. The new checks are
 `tls-key-custody`, `registry-signature` (now checked on the SNP path too),
 `reference-anti-rollback`, `snp-guest-policy`, `snp-vmpl` and

@@ -17,7 +17,7 @@ Version 0.2.0 removes `guard --previous-nonce` and the manually asserted
 `init-state`, `state`, and `accept` implement the mandatory persistent workflow.
 The helper source and synthetic tests never build or execute the Rust verifier.
 
-Version 0.3.0 pins verifier `7575cdc`, requires fifteen checks, and has
+Version 0.3.0 pins verifier `9f286f1`, requires fifteen checks, and has
 `collect` read the TLS leaf from the connection that fetched the evidence.
 The pin admits SNP reports by signed release membership, requires keyset-bound
 v2 contexts, always checks the registry's Ed25519 signature, compares the
@@ -36,7 +36,7 @@ migrated, so bootstrap a new state in its place.
 
 There is no installer or prebuilt release in this contract.
 The pinned upstream omits its dependency lockfile at commit
-`7575cdcc08615c583d296a5197db6b96b77f4d55`, so an untouched fresh clone cannot
+`9f286f141c34b9c8792a64f95e591b217fa8196d`, so an untouched fresh clone cannot
 use `--locked` by itself. This package supplies the exact dependency lock as
 `references/verifier-Cargo.lock`.
 
@@ -52,11 +52,11 @@ git clone https://github.com/KubeTEE-AI/kubetee-attestation-verifier.git verifie
 ```
 
 ```sh
-git -C verifier-src checkout --detach 7575cdcc08615c583d296a5197db6b96b77f4d55
+git -C verifier-src checkout --detach 9f286f141c34b9c8792a64f95e591b217fa8196d
 ```
 
 ```sh
-test "$(git -C verifier-src rev-parse HEAD)" = "7575cdcc08615c583d296a5197db6b96b77f4d55"
+test "$(git -C verifier-src rev-parse HEAD)" = "9f286f141c34b9c8792a64f95e591b217fa8196d"
 ```
 
 ```sh
@@ -529,8 +529,8 @@ authenticate is never persisted. A registry whose signature fails gives
 `FAIL registry-signature` and `SKIP registry-anti-rollback
 registry-unauthenticated`, which the helper rejects. With a reference whose
 signature failed, the verifier says `unauthenticated reference` instead of
-`signed` in the guest-policy, VMPL and TCB lines, and the helper rejects those
-lines too.
+`signed` in the guest-policy, VMPL and TCB lines and in the release-entry
+`PASS reference-measurement` line, and the helper rejects those lines too.
 
 A floor is a floor: a CDN edge that still serves reference version N-1 after
 you accepted version N gives `FAIL reference-anti-rollback: reference version
