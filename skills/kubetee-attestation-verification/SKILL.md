@@ -49,7 +49,7 @@ authenticity, live service benchmarking, or gateway administration.
 
 Verifier source:
 `https://github.com/KubeTEE-AI/kubetee-attestation-verifier` at commit
-`77bb4b52c4c2595ed9c2191e4e4d31c2a07184b2`.
+`1316e4b63d2b0476908e275a88ebbf22a4d5a735`.
 The pinned upstream intentionally omits its dependency lockfile at that commit;
 this is an upstream source characteristic, not a missing package artifact. After
 verifying the exact source HEAD, copy this package's separately generated
@@ -65,6 +65,9 @@ shell or substitute another verifier version.
 ## Procedure
 
 Run from this skill directory and invoke every runbook command with `terminal`.
+Each terminal call is a new shell: write literal paths and values where the
+runbook shows `$RUN`, `$STATE`, `$NONCE` or a floor, since a variable set in
+one call is gone in the next.
 
 1. **Build and inspect the pinned source.** Follow runbook steps 1-2. Confirm
    the full HEAD, install and hash-check the bundled lock without overwriting,
@@ -86,22 +89,30 @@ Run from this skill directory and invoke every runbook command with `terminal`.
    digest/size entries are the capture contract. The helper never overwrites
    existing bytes and anchors writes against symlink/rename swaps.
 3. **Bootstrap state once, not an attestation.** On the first audit only, run
-   `init-state` against the selected registry. It creates an empty accepted
-   nonce history and an operator-selected registry floor; it is not a historical
-   accepted-audit guarantee. Later runs reuse the existing state and do not call
-   bootstrap again. If you used version 0.2.0, carry its state forward with
+   `init-state`. It creates an empty accepted nonce history, a registry floor
+   and a reference-version floor, 0 unless you pass `--min-revision` and
+   `--min-reference-version`. It reads no document, so no unauthenticated
+   version becomes a floor; the first `accept` raises both floors to the
+   versions the verifier authenticated. It is not a historical accepted-audit
+   guarantee. Later runs reuse the existing state and do not call bootstrap
+   again. If you used version 0.2.0, carry its state forward with
    `init-state --previous-state` instead (runbook step 4): it keeps the old
-   floor and accepted nonces and refuses a registry older than that floor.
+   registry floor and accepted nonces.
 4. **Guard the exact inputs.** Run `guard` with the nonce stored in the capture
    request. `INPUT-GUARD PASS` is structural only: nonce, v2 labels,
    SNP/runtime/schema, no recognized relay aliases, strict duplicate-free JSON,
-   strict future RFC3339 expiry, and EAR-token presence. It verifies no
-   signature or cryptographic evidence.
-5. **Apply the saved floor and require real verifier exit 0.** Query `state
-   --revision` and pass that value to every verifier invocation as
-   `--min-revision`. This is mandatory, not an optional historical hint.
-   Require the verifier process's actual exit code 0 in its separate terminal
-   result before any helper verdict or acceptance command.
+   strict future RFC3339 expiry, and EAR-token presence. As defense in depth it
+   also applies the verifier's platform rules to the same bytes: an active
+   reference of the published schema that is already valid, the report's guest
+   policy equal to the signed one with debug and migration agent off, VMPL 0,
+   and a reported TCB at or above the signed minimum. It verifies no signature
+   or cryptographic evidence.
+5. **Apply the saved floors and require real verifier exit 0.** Query `state
+   --revision` and `state --reference-version`, and pass the two values to
+   every verifier invocation as `--min-revision` and
+   `--min-reference-version`. This is mandatory, not an optional historical
+   hint. Require the verifier process's actual exit code 0 in its separate
+   terminal result before any helper verdict or acceptance command.
 6. **Check and accept the same result.** Run bound-input `verdict` for a
    report-only check, then `accept` with the identical inputs after exit 0.
    Both also take collect's `tls_leaf.der` and `manifest.json`. Every bound
@@ -117,18 +128,25 @@ Run from this skill directory and invoke every runbook command with `terminal`.
    statement (`pkix_pubkey_b64url`, which the verifier checks against the
    quote) and the keyset's `spki_sha256` for `llm.kubetee.ai`. The helper
    cannot see which leaf the verifier read, so give the verifier that same
-   `$RUN/tls_leaf.der`. `verdict` never changes state. `accept` reruns the
-   guard and exact report coverage, binds
-   request/evidence/reference/registry/TLS-leaf/report hashes (the leaf as
-   `tls_leaf_sha256`) to the nonce and revision, and persists only
-   then. `ACCEPT` prints only accepted entry count and registry floor, never
-   source evidence or a machine identity.
+   `$RUN/tls_leaf.der`. Both require the report's anti-rollback, policy and
+   TCB lines to name the captured documents' own versions and values.
+   `verdict` never changes state. `accept` reruns the guard and exact report
+   coverage, binds request/evidence/reference/registry/TLS-leaf/report hashes
+   (the leaf as `tls_leaf_sha256`) to the nonce, registry revision and
+   reference version, and persists only then. It records the time `accept`
+   runs, not the capture time; only the evidence's `keyset.not_after` bounds a
+   capture's age, so accept soon after collecting. `ACCEPT` prints only the
+   accepted entry count and the two floors, never source evidence or a machine
+   identity.
 
-`RESULT-COVERAGE PASS` and `ACCEPT` require all ten audit checks, one overall
-`VERDICT PASS`, no FAIL or unexpected/duplicate status, an exact allowlisted SNP
-CHIP_ID PASS, the exact `tls-key-custody` PASS, and the guarded SNP-only
-registry SKIP. A missing matching active registry record is a rejection, not an
-unavailable-registry evidence gap.
+`RESULT-COVERAGE PASS` and `ACCEPT` require all fifteen audit checks
+(runbook step 8), one overall `VERDICT PASS`, no FAIL or unexpected/duplicate
+status, an exact allowlisted SNP CHIP_ID PASS, the exact `tls-key-custody`,
+`registry-signature`, guest-policy, VMPL, TCB and anti-rollback PASS lines, and
+the guarded SNP-only registry SKIP. A missing matching active registry record
+is a rejection, not an unavailable-registry evidence gap. Errors repeat a check
+name only when the pinned verifier prints it; no other report or document text
+is echoed.
 
 For a present `appraisal.ear_token`, provide the same separately pinned nonempty
 JWKS and exact nonempty issuer/profile to both the verifier and helper. The
@@ -145,14 +163,14 @@ appraisal; the pinned verifier is the authority.
   same-directory rename. Failed writes preserve the prior bytes and remove the
   temporary file.
 - The newest 32 accepted nonces are retained. At capacity, only the oldest
-  nonce entry rotates out. The separate maximum accepted registry version never
-  rotates or decreases. Replay detection is therefore bounded to retained
+  nonce entry rotates out. The separate maximum accepted registry and reference
+  versions never rotate or decrease. Replay detection is therefore bounded to retained
   nonces; always generate a fresh nonce rather than intentionally recycling an
   evicted one.
 - Bootstrap has no accepted entries except those it carries from a 0.2.0
-  state. Missing state, retained-nonce replay, downgrade, malformed
-  history/timestamps, and invalid or missing registry versions reject without
-  deriving acceptance from a failed report.
+  state. Missing state, retained-nonce replay, a registry or reference
+  downgrade, malformed history/timestamps, and invalid or missing versions
+  reject without deriving acceptance from a failed report.
 - Capture files are individually exclusive, not an atomic multi-file
   generation. SIGKILL or power loss can leave a partial file set or temporary
   state artifact; no claim of atomic multi-file visibility is made. Do not
@@ -161,22 +179,30 @@ appraisal; the pinned verifier is the authority.
 Version 0.2.0 replaces the former optional previous-nonce assertion and manual
 verifier flag with bound inputs plus this mandatory accepted-state lifecycle.
 
-Version 0.3.0 pins verifier `77bb4b5`, requires its `tls-key-custody` check
-(ten checks) and captures the TLS leaf on the connection that fetched the
-evidence. The pin also brings two verifier rules the helper does not check
-itself: SNP release membership and keyset-bound v2 contexts (next section).
-`verdict` and `accept` now also take the collected leaf and manifest, and
-entries that `accept` adds record `tls_leaf_sha256` in state schema
-`kubetee.public-snp-state/2`. A 0.2.0 state is rejected; carry it forward as
-procedure step 3 says.
+Version 0.3.0 pins verifier `1316e4b`, requires fifteen checks and captures
+the TLS leaf on the connection that fetched the evidence. The new checks are
+`tls-key-custody`, `registry-signature` (now checked on the SNP path too),
+`reference-anti-rollback`, `snp-guest-policy`, `snp-vmpl` and
+`snp-tcb-minimum`. The pin also brings two verifier rules the helper does not
+check itself: SNP release membership and keyset-bound v2 contexts (next
+section). `verdict` and `accept` now also take the collected leaf and
+manifest. State schema `kubetee.public-snp-state/2` adds a reference-version
+floor, and entries that `accept` adds record `tls_leaf_sha256` and
+`reference_version`. `init-state` no longer reads a registry. A 0.2.0 state is
+rejected; carry it forward as procedure step 3 says.
 
 ## What a complete PASS does and does not prove
 
 At the pinned source's documented scope, PASS covers the AMD certificate chain
 and report signature; v2 quote binding of caller nonce, measurement,
 InitData/deployment configuration and keyset; signed SNP measurement/reference
-and registry history; active SNP `CHIP_ID` reference policy; and possession by
-the quote-bound, in-guest P-256 evidence key. It also compares the TLS leaf's
+and registry history, each with a verified Ed25519 signature and a version at
+or above the saved floor; an active reference already valid at verification
+time; active SNP `CHIP_ID` reference policy; a guest policy equal to the
+signed one with debugging and a migration agent disabled; VMPL 0; a reported
+TCB at or above the signed minimum, with a VCEK whose TCB and hardware-ID
+extensions certify those exact values; and possession by the quote-bound,
+in-guest P-256 evidence key. It also compares the TLS leaf's
 SPKI with the quote-bound keyset, and `tls-key-custody` requires that leaf's key
 to be the quote-bound per-boot key itself. Because `collect` reads the evidence
 and the leaf from the same TLS connection, a custody PASS shows that this
@@ -203,7 +229,11 @@ its current tuple.
 context fails.
 
 It does not attest TDX controls, TDX/GPU/PCK/PIID identity, backend execution,
-model weights, a particular prompt/completion, or future connections. Public
+model weights, a particular prompt/completion, or future connections. At this
+pin it does not check VCEK revocation (no CRL), does not support VLEK-signed
+reports, does not compare `family_id`, `image_id` or `guest_svn`, and refuses
+rather than judges a report with an FMC TCB component, for which the
+reference has no minimum. Public
 captures still contain stable terms and identifiers: never commit them, their
 manifests, reports, measurements, CHIP_ID values, or live fixtures.
 

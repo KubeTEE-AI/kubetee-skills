@@ -124,8 +124,13 @@ REQUIRED_CHECKS = frozenset(
         "request-binding",
         "deployment-config",
         "reference-signature",
+        "reference-anti-rollback",
         "reference-measurement",
         "snp-machine-identity",
+        "snp-guest-policy",
+        "snp-vmpl",
+        "snp-tcb-minimum",
+        "registry-signature",
         "registry-anti-rollback",
         "key-possession",
         "tls-key-custody",
@@ -133,6 +138,54 @@ REQUIRED_CHECKS = frozenset(
 )
 ABSENT_EAR = "SKIP trustee-ear optional appraisal absent"
 SNP_ONLY_REGISTRY_SKIP = "SKIP registry-match (no TDX backend relay in this SNP envelope)"
+# Every check and SKIP name the pinned verifier prints. Only these names are
+# ever repeated in an error message; any other text from a report is not.
+KNOWN_CHECK_NAMES = REQUIRED_CHECKS | {
+    "trustee-ear",
+    "registry-match",
+    "tdx-machine-identity",
+}
+# The pinned verifier's exact PASS lines for the checks whose values the helper
+# binds to the captured documents (lib.rs verify). A u64 has at most 20 digits.
+_U64 = r"(0|[1-9][0-9]{0,19})"
+_SPL = r"(0|[1-9][0-9]{0,2})"
+AMD_CHAIN_PASS = "PASS amd-chain ark->ask->vcek + report-signature"
+REGISTRY_SIGNATURE_PASS = "PASS registry-signature ed25519"
+REFERENCE_SIGNATURE_PASS = "PASS reference-signature ed25519"
+REGISTRY_ROLLBACK_PASS_RE = re.compile(
+    rf"PASS registry-anti-rollback chain-links revision {_U64} "
+    rf"transition [0-9a-f]{{64}} floor Some\({_U64}\)\Z"
+)
+REFERENCE_ROLLBACK_PASS_RE = re.compile(
+    rf"PASS reference-anti-rollback version {_U64} status active "
+    rf"not_before ([0-9T:.+Z-]{{20,40}}) floor Some\({_U64}\)\Z"
+)
+GUEST_POLICY_PASS_RE = re.compile(
+    r"PASS snp-guest-policy 0x([0-9a-f]{16}) equals the signed guest_policy; "
+    r"debug and migrate_ma disabled\Z"
+)
+VMPL_PASS = "PASS snp-vmpl 0 equals the signed vmpl"
+TCB_PASS_RE = re.compile(
+    rf"PASS snp-tcb-minimum reported_tcb bootloader={_SPL} tee={_SPL} snp={_SPL} "
+    rf"microcode={_SPL} >= signed minimum bootloader={_SPL} tee={_SPL} snp={_SPL} "
+    rf"microcode={_SPL}\Z"
+)
+# The signed reference fields the helper checks before any verifier run.
+REFERENCE_SCHEMA = "kubetee.tee-measurements/2"
+POLICY_SMT = 1 << 16
+POLICY_MIGRATE_MA = 1 << 18
+POLICY_DEBUG = 1 << 19
+POLICY_FIELDS = frozenset(
+    {
+        "debug_allowed",
+        "migrate_ma_allowed",
+        "smt_allowed",
+        "guest_abi_major",
+        "guest_abi_minor",
+        "guest_policy",
+    }
+)
+TCB_FIELDS = ("bootloader", "tee", "snp", "microcode")
 
 
 class AuditError(Exception):
@@ -520,7 +573,9 @@ def _json_object(text: str, label: str) -> dict[str, Any]:
         result: dict[str, Any] = {}
         for key, value in pairs:
             if key in result:
-                raise AuditError(f"{label} contains duplicate JSON key {key!r}")
+                # Never repeat the key: it comes from the document, which is
+                # unauthenticated public input at this point.
+                raise AuditError(f"{label} contains a duplicate JSON key")
             result[key] = value
         return result
 
@@ -673,6 +728,97 @@ def _expect(document: dict[str, Any], path: tuple[str, ...], expected: str) -> N
         raise AuditError(".".join(path) + f" must be exactly {expected!r}")
 
 
+def _u64(value: Any) -> bool:
+    return type(value) is int and 0 <= value <= 2**64 - 1
+
+
+def _spl(value: Any) -> bool:
+    return type(value) is int and 0 <= value <= 255
+
+
+def _check_reference_header(reference: dict[str, Any], now: datetime) -> int:
+    """Check the reference's own schema, status, not_before and version; return the version.
+
+    The pinned verifier checks the same fields after the signature verifies;
+    this is the same rule applied to the same bytes, before any verifier run.
+    Messages are fixed: they never repeat document content.
+    """
+
+    if reference.get("schema") != REFERENCE_SCHEMA:
+        raise AuditError(f"reference schema must be exactly {REFERENCE_SCHEMA!r}")
+    if reference.get("status") != "active":
+        raise AuditError("reference status must be exactly 'active'")
+    version = reference.get("version")
+    if not _u64(version):
+        raise AuditError("reference version must be a nonnegative u64 integer")
+    if _aware_time(reference.get("not_before"), "reference not_before") > now:
+        raise AuditError("reference not_before must not be after the comparison time")
+    return version
+
+
+def _check_snp_platform(evidence: dict[str, Any], reference: dict[str, Any]) -> None:
+    """Hold the report's policy, VMPL and reported TCB to the signed reference.
+
+    The AMD report signature covers these report fields, and the pinned
+    verifier makes the same comparisons; this repeats them on the same bytes as
+    defense in depth. It authenticates nothing itself.
+    """
+
+    report = _object_at(evidence, ("evidence", "snp", "attestation_report"))
+    policy = report.get("policy")
+    if not _u64(policy):
+        raise AuditError("evidence report policy must be a nonnegative u64 integer")
+    if policy & POLICY_DEBUG:
+        raise AuditError("evidence report policy allows debugging (bit 19 set)")
+    if policy & POLICY_MIGRATE_MA:
+        raise AuditError("evidence report policy allows a migration agent (bit 18 set)")
+    if report.get("vmpl") != 0 or type(report.get("vmpl")) is not int:
+        raise AuditError("evidence report vmpl must be exactly 0")
+
+    signed_policy = _object_at(reference, ("snp", "policy"))
+    if set(signed_policy) != POLICY_FIELDS:
+        raise AuditError("reference snp.policy must have exactly the published policy fields")
+    text = signed_policy["guest_policy"]
+    if not isinstance(text, str) or re.fullmatch(r"0x[0-9a-f]{16}", text) is None:
+        raise AuditError("reference snp.policy.guest_policy must be 0x and 16 lowercase hex digits")
+    expected = int(text, 16)
+    flags = {
+        name: signed_policy[name] for name in ("debug_allowed", "migrate_ma_allowed", "smt_allowed")
+    }
+    if any(type(value) is not bool for value in flags.values()):
+        raise AuditError("reference snp.policy flags must be booleans")
+    if flags["debug_allowed"] or flags["migrate_ma_allowed"]:
+        raise AuditError("reference snp.policy must not allow debugging or a migration agent")
+    abi = (signed_policy["guest_abi_major"], signed_policy["guest_abi_minor"])
+    if not all(_spl(value) for value in abi):
+        raise AuditError("reference snp.policy ABI fields must be integers 0..255")
+    if (
+        bool(expected & POLICY_DEBUG) != flags["debug_allowed"]
+        or bool(expected & POLICY_MIGRATE_MA) != flags["migrate_ma_allowed"]
+        or bool(expected & POLICY_SMT) != flags["smt_allowed"]
+        or (expected >> 8) & 0xFF != abi[0]
+        or expected & 0xFF != abi[1]
+    ):
+        raise AuditError("reference snp.policy fields disagree with its guest_policy")
+    if policy != expected:
+        raise AuditError("evidence report policy is not the signed guest_policy")
+    vmpl = reference.get("snp", {}).get("vmpl")
+    if type(vmpl) is not int or vmpl != 0:
+        raise AuditError("reference snp.vmpl must be exactly 0")
+
+    minimum = _object_at(reference, ("snp", "tcb"))
+    if set(minimum) != {"source", *TCB_FIELDS} or not isinstance(minimum["source"], str):
+        raise AuditError("reference snp.tcb must have exactly source and the four SPL fields")
+    reported = _object_at(report, ("reported_tcb",))
+    if reported.get("fmc") is not None:
+        raise AuditError("evidence reported_tcb has an fmc SPL the reference has no minimum for")
+    for name in TCB_FIELDS:
+        if not _spl(minimum[name]) or not _spl(reported.get(name)):
+            raise AuditError("reported_tcb and reference snp.tcb SPLs must be integers 0..255")
+        if reported[name] < minimum[name]:
+            raise AuditError("evidence reported_tcb is below the signed snp.tcb minimum")
+
+
 def validate_evidence(
     evidence: Any,
     *,
@@ -720,6 +866,8 @@ def validate_evidence(
     expiry = _aware_time(keyset.get("not_after"), "keyset.not_after")
     if expiry <= now:
         raise AuditError("keyset.not_after must be strictly in the future at the comparison time")
+    _check_reference_header(reference, now)
+    _check_snp_platform(evidence, reference)
 
     appraisal = evidence.get("appraisal")
     if appraisal is None:
@@ -739,6 +887,19 @@ def _directory_flags() -> int:
     if os.name != "posix":
         raise AuditError("secure descriptor-anchored capture and state require POSIX")
     return os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def _os_failure(what: str, exc: OSError) -> AuditError:
+    """A fixed error for a failed descriptor open: the exception class, never the path.
+
+    O_NOFOLLOW refuses a symlink as ENOTDIR or ELOOP, depending on the
+    platform; say so, since the class name alone does not.
+    """
+
+    reason = type(exc).__name__
+    if exc.errno in (errno.ENOTDIR, errno.ELOOP):
+        reason += "; every path component must be a real directory, not a symlink"
+    return AuditError(f"cannot open {what}: {reason}")
 
 
 def _open_directory(path: str | Path) -> int:
@@ -858,7 +1019,7 @@ def collect(
     except AuditError:
         raise
     except OSError as exc:
-        raise AuditError(f"cannot open capture output directory: {type(exc).__name__}") from exc
+        raise _os_failure("capture output directory", exc) from exc
     created: list[tuple[str, int, int]] = []
     evidence_url = EVIDENCE_URL.format(nonce=selected_nonce)
     try:
@@ -978,6 +1139,28 @@ def _validate_ear_policy(
             raise AuditError(f"EAR policy requires an exact nonempty {label}")
 
 
+def _check_label(name: str) -> str:
+    """A check name safe to repeat in an error: only names the verifier prints."""
+
+    return name if name in KNOWN_CHECK_NAMES else "an unrecognized check"
+
+
+# Checks whose whole PASS line is pinned, as an exact line or a pattern.
+EXACT_PASS_LINES: dict[str, str] = {
+    "amd-chain": AMD_CHAIN_PASS,
+    "reference-signature": REFERENCE_SIGNATURE_PASS,
+    "registry-signature": REGISTRY_SIGNATURE_PASS,
+    "snp-vmpl": VMPL_PASS,
+    "tls-key-custody": TLS_KEY_CUSTODY_PASS,
+}
+PATTERN_PASS_LINES: dict[str, re.Pattern[str]] = {
+    "registry-anti-rollback": REGISTRY_ROLLBACK_PASS_RE,
+    "reference-anti-rollback": REFERENCE_ROLLBACK_PASS_RE,
+    "snp-guest-policy": GUEST_POLICY_PASS_RE,
+    "snp-tcb-minimum": TCB_PASS_RE,
+}
+
+
 def check_verdict(
     report: str,
     *,
@@ -1022,21 +1205,21 @@ def check_verdict(
                         "snp-machine-identity must pin an allowlisted CHIP_ID; "
                         "UNPINNED legacy output is not accepted"
                     )
-            elif name == "registry-signature":
-                if line != "PASS registry-signature ed25519":
-                    raise AuditError("registry-signature has an invalid pinned-verifier shape")
-            elif name == "tls-key-custody":
-                if line != TLS_KEY_CUSTODY_PASS:
-                    raise AuditError("tls-key-custody has an invalid pinned-verifier PASS shape")
+            elif name in EXACT_PASS_LINES:
+                if line != EXACT_PASS_LINES[name]:
+                    raise AuditError(f"{name} has an invalid pinned-verifier PASS shape")
+            elif name in PATTERN_PASS_LINES:
+                if PATTERN_PASS_LINES[name].fullmatch(line) is None:
+                    raise AuditError(f"{name} has an invalid pinned-verifier PASS shape")
             elif name == "reference-measurement":
                 if line != CURRENT_TUPLE_PASS and RELEASE_ENTRY_PASS_RE.fullmatch(line) is None:
                     raise AuditError(
                         "reference-measurement has an invalid pinned-verifier PASS shape"
                     )
             elif name not in REQUIRED_CHECKS:
-                raise AuditError(f"unexpected extra PASS check {name}")
+                raise AuditError(f"unexpected extra PASS check: {_check_label(name)}")
             if name in passed:
-                raise AuditError(f"duplicate PASS check {name}")
+                raise AuditError(f"duplicate PASS check {_check_label(name)}")
             passed.add(name)
             continue
         if line == ABSENT_EAR:
@@ -1050,8 +1233,9 @@ def check_verdict(
                 raise AuditError("duplicate SKIP for registry-match")
             continue
         if line.startswith("SKIP "):
+            # The verifier report is not authenticated: name only known checks.
             name = line.split(" ", 2)[1]
-            raise AuditError(f"unexpected SKIP for {name}")
+            raise AuditError(f"unexpected SKIP for {_check_label(name)}")
         if KEYSET_DIGEST_RE.fullmatch(line):
             keyset_digests += 1
             continue
@@ -1078,6 +1262,65 @@ def check_verdict(
     return passed & REQUIRED_CHECKS
 
 
+def _pass_line(report: str, pattern: re.Pattern[str]) -> re.Match[str]:
+    """The one PASS line check_verdict already required, as a match."""
+
+    matches = [m for m in map(pattern.fullmatch, report.splitlines()) if m is not None]
+    if len(matches) != 1:
+        raise AuditError("verifier output must contain exactly one pinned PASS line per check")
+    return matches[0]
+
+
+def _check_report_values(
+    report: str,
+    evidence: dict[str, Any],
+    reference: dict[str, Any],
+    registry: dict[str, Any],
+) -> tuple[int, int]:
+    """Bind the values the verifier authenticated to the captured documents.
+
+    accept persists the registry and reference versions, so each must be the
+    one the verifier's signature-checked rollback line names: a version the
+    verifier did not authenticate is never persisted. The policy and TCB lines
+    must name the captured report's own fields and the reference's minimum.
+    Returns the registry and reference versions.
+    """
+
+    registry_version = _registry_version(registry)
+    rollback = _pass_line(report, REGISTRY_ROLLBACK_PASS_RE)
+    if int(rollback.group(1)) != registry_version:
+        raise AuditError(
+            "verifier registry-anti-rollback revision is not the captured registry version"
+        )
+    reference_version = _check_reference_version(reference)
+    fresh = _pass_line(report, REFERENCE_ROLLBACK_PASS_RE)
+    if int(fresh.group(1)) != reference_version or fresh.group(2) != reference.get("not_before"):
+        raise AuditError(
+            "verifier reference-anti-rollback line is not the captured reference version"
+        )
+    snp_report = _object_at(evidence, ("evidence", "snp", "attestation_report"))
+    policy = _pass_line(report, GUEST_POLICY_PASS_RE)
+    if int(policy.group(1), 16) != snp_report.get("policy"):
+        raise AuditError("verifier snp-guest-policy line is not the captured report policy")
+    tcb = _pass_line(report, TCB_PASS_RE)
+    values = [int(group) for group in tcb.groups()]
+    reported = _object_at(snp_report, ("reported_tcb",))
+    minimum = _object_at(reference, ("snp", "tcb"))
+    if values != [reported.get(name) for name in TCB_FIELDS] + [
+        minimum.get(name) for name in TCB_FIELDS
+    ]:
+        raise AuditError(
+            "verifier snp-tcb-minimum line is not the captured reported_tcb and signed minimum"
+        )
+    return registry_version, reference_version
+
+
+def _check_reference_version(reference: Any) -> int:
+    if not isinstance(reference, dict) or not _u64(reference.get("version")):
+        raise AuditError("signed reference version must be a nonnegative u64 integer")
+    return reference["version"]
+
+
 def _registry_version(registry: Any) -> int:
     if not isinstance(registry, dict):
         raise AuditError("registry must be a JSON object")
@@ -1092,17 +1335,22 @@ def _validate_state(
 ) -> dict[str, Any]:
     """Validate audit state; PREVIOUS_STATE_SCHEMA is checked exactly as 0.2.0 checked it."""
 
-    if not isinstance(state, dict) or set(state) != {
-        "schema",
-        "max_registry_version",
-        "accepted",
-    }:
+    top_fields = {"schema", "max_registry_version", "accepted"}
+    if schema == STATE_SCHEMA:
+        # The 0.2.0 schema kept no reference-version floor.
+        top_fields.add("max_reference_version")
+    if not isinstance(state, dict):
         raise AuditError("audit state must exactly match the production state schema")
     if state.get("schema") != schema:
         raise AuditError("audit state schema is missing or unsupported")
+    if set(state) != top_fields:
+        raise AuditError("audit state must exactly match the production state schema")
     maximum = state["max_registry_version"]
-    if type(maximum) is not int or not 0 <= maximum <= 2**64 - 1:
+    if not _u64(maximum):
         raise AuditError("audit state registry floor must be a nonnegative u64 integer")
+    reference_maximum = state.get("max_reference_version", 0)
+    if not _u64(reference_maximum):
+        raise AuditError("audit state reference floor must be a nonnegative u64 integer")
     accepted = state["accepted"]
     if not isinstance(accepted, list) or len(accepted) > nonce_cap:
         raise AuditError("audit state accepted nonce history is invalid or over its cap")
@@ -1117,12 +1365,14 @@ def _validate_state(
         "report_sha256",
     }
     if schema == STATE_SCHEMA:
-        # The 0.2.0 schema bound no TLS leaf.
-        expected_fields.add("tls_leaf_sha256")
+        # The 0.2.0 schema bound no TLS leaf and recorded no reference version.
+        expected_fields.update({"tls_leaf_sha256", "reference_version"})
     seen: set[str] = set()
     previous_time: datetime | None = None
     previous_version = -1
+    previous_reference_version = -1
     leaf_bound = False
+    reference_bound = False
     for entry in accepted:
         if not isinstance(entry, dict) or set(entry) != expected_fields:
             raise AuditError("accepted state entry must exactly match the production schema")
@@ -1137,11 +1387,28 @@ def _validate_state(
         if version < previous_version:
             raise AuditError("accepted registry revisions must be nondecreasing")
         previous_version = version
+        if schema == STATE_SCHEMA:
+            reference_version = entry["reference_version"]
+            # Entries carried from a 0.2.0 state recorded none and precede every other.
+            if reference_version is not None or reference_bound:
+                if not _u64(reference_version) or reference_version > reference_maximum:
+                    raise AuditError(
+                        "accepted reference version is negative, invalid, or above the floor"
+                    )
+                if reference_version < previous_reference_version:
+                    raise AuditError("accepted reference versions must be nondecreasing")
+                previous_reference_version = reference_version
+                reference_bound = True
         accepted_at = _aware_time(entry["accepted_at"], "accepted_at")
         if previous_time is not None and accepted_at < previous_time:
             raise AuditError("accepted timestamps must be nondecreasing")
         previous_time = accepted_at
-        for field in expected_fields - {"accepted_at", "nonce", "registry_version"}:
+        for field in expected_fields - {
+            "accepted_at",
+            "nonce",
+            "registry_version",
+            "reference_version",
+        }:
             value = entry[field]
             # Entries carried from a 0.2.0 state bound no leaf and precede every other.
             if field == "tls_leaf_sha256" and value is None and not leaf_bound:
@@ -1211,7 +1478,7 @@ def _exclusive_state_lock(path: str | Path):
         except AuditError:
             raise
         except OSError as exc:
-            raise AuditError(f"cannot open audit state lock: {type(exc).__name__}") from exc
+            raise _os_failure("audit state lock", exc) from exc
         yield
     finally:
         if descriptor >= 0:
@@ -1239,7 +1506,7 @@ def _write_state_atomic(
         parent_fd, leaf = _open_private_parent(path)
     except OSError as exc:
         # For example a parent swapped for a symlink; nothing has been written.
-        raise AuditError(f"cannot open the state parent directory: {type(exc).__name__}") from exc
+        raise _os_failure("the state parent directory", exc) from exc
     import secrets
 
     temporary = f".{leaf}.{secrets.token_hex(8)}.tmp"
@@ -1304,17 +1571,30 @@ def _write_state_atomic(
             pass
 
 
+def _operator_floor(value: Any, label: str) -> int:
+    if not _u64(value):
+        raise AuditError(f"{label} must be a nonnegative u64 integer")
+    return value
+
+
 def init_state(
     state_path: str | Path,
-    registry: Any,
     *,
+    min_revision: int = 0,
+    min_reference_version: int = 0,
     stream_factory: Callable[[int, str], Any] = _capture_stream,
 ) -> dict[str, Any]:
-    """Bootstrap an operator floor; this is explicitly not an accepted attestation."""
+    """Bootstrap operator floors; this is explicitly not an accepted attestation.
+
+    The floors are the operator's own numbers (0 by default). No registry or
+    reference is read: a version is persisted only by accept, after the
+    pinned verifier authenticated it.
+    """
 
     state = {
         "schema": STATE_SCHEMA,
-        "max_registry_version": _registry_version(registry),
+        "max_registry_version": _operator_floor(min_revision, "registry floor"),
+        "max_reference_version": _operator_floor(min_reference_version, "reference floor"),
         "accepted": [],
     }
     _validate_state(state)
@@ -1358,17 +1638,20 @@ def _is_one_existing_file(first: str | Path, second: str | Path) -> bool:
 
 def init_state_from_previous(
     state_path: str | Path,
-    registry: Any,
     previous_state_path: str | Path,
     *,
+    min_revision: int = 0,
+    min_reference_version: int = 0,
     stream_factory: Callable[[int, str], Any] = _capture_stream,
 ) -> tuple[dict[str, Any], int]:
     """Bootstrap state that carries a 0.2.0 state's registry floor and accepted nonces.
 
-    A registry older than the old floor is refused, so a rollback served at
-    upgrade time cannot become the new floor. The old entries keep their nonces
-    for accept's replay check; 0.2.0 bound no TLS leaf, so their
-    tls_leaf_sha256 is null. The old file is only read, and the new state is
+    The registry floor is the larger of the old floor and the operator's
+    min_revision; no registry is read, so nothing unauthenticated becomes a
+    floor. 0.2.0 kept no reference floor: it starts at min_reference_version.
+    The old entries keep their nonces for accept's replay check; 0.2.0 bound
+    no TLS leaf and recorded no reference version, so their tls_leaf_sha256
+    and reference_version are null. The old file is only read, and the new state is
     created only where none exists. All of it runs under the state lock that
     accept takes, which 0.2.0's accept took too, so an accept still running
     cannot commit over the new state. Returns the new state and the old floor.
@@ -1382,13 +1665,14 @@ def init_state_from_previous(
             raise AuditError("previous state must be a different file from the new state")
         previous = _load_previous_state(previous_state_path)
         floor = previous["max_registry_version"]
-        version = _registry_version(registry)
-        if version < floor:
-            raise AuditError("signed registry version is below the previous state's registry floor")
         state = {
             "schema": STATE_SCHEMA,
-            "max_registry_version": max(version, floor),
-            "accepted": [dict(entry, tls_leaf_sha256=None) for entry in previous["accepted"]],
+            "max_registry_version": max(_operator_floor(min_revision, "registry floor"), floor),
+            "max_reference_version": _operator_floor(min_reference_version, "reference floor"),
+            "accepted": [
+                dict(entry, tls_leaf_sha256=None, reference_version=None)
+                for entry in previous["accepted"]
+            ],
         }
         _validate_state(state)
         _write_state_atomic(state_path, state, replace=False, stream_factory=stream_factory)
@@ -1641,8 +1925,12 @@ def verify_audit_inputs(
     ear_jwks: Any = None,
     ear_issuer: str | None = None,
     ear_profile: str | None = None,
-) -> tuple[str, int, dict[str, str]]:
-    """Bind a report to exact bounded inputs, returning only acceptance metadata."""
+) -> tuple[str, int, int, dict[str, str]]:
+    """Bind a report to exact bounded inputs, returning only acceptance metadata.
+
+    Returns the nonce, the registry and reference versions the verifier
+    authenticated, and the input digests.
+    """
 
     request, request_raw = _document_with_bytes(request_path, "capture request")
     evidence, evidence_raw = _document_with_bytes(evidence_path, "evidence")
@@ -1688,9 +1976,13 @@ def verify_audit_inputs(
         ear_profile=ear_profile,
     )
     _check_report_keyset_digest(report, evidence)
+    registry_version, reference_version = _check_report_values(
+        report, evidence, reference, registry
+    )
     return (
         nonce,
-        _registry_version(registry),
+        registry_version,
+        reference_version,
         {
             "request_sha256": _digest(request_raw),
             "evidence_sha256": _digest(evidence_raw),
@@ -1728,7 +2020,7 @@ def accept_audit(
             current = load_state(state_path)
         except AuditError as exc:
             raise AuditError(f"cannot use prior initialized audit state: {exc}") from exc
-        nonce, version, digests = verify_audit_inputs(
+        nonce, version, reference_version, digests = verify_audit_inputs(
             request_path=request_path,
             evidence_path=evidence_path,
             reference_path=reference_path,
@@ -1744,6 +2036,9 @@ def accept_audit(
         previous_floor = current["max_registry_version"]
         if version < previous_floor:
             raise AuditError("signed registry version is below the accepted monotonic floor")
+        reference_floor = current["max_reference_version"]
+        if reference_version < reference_floor:
+            raise AuditError("signed reference version is below the accepted monotonic floor")
         if nonce in {entry["nonce"] for entry in current["accepted"]}:
             raise AuditError("nonce replay: this request nonce was already accepted")
         if current["accepted"]:
@@ -1754,11 +2049,13 @@ def accept_audit(
             "accepted_at": _accepted_timestamp(now),
             "nonce": nonce,
             "registry_version": version,
+            "reference_version": reference_version,
             **digests,
         }
         updated = {
             "schema": STATE_SCHEMA,
             "max_registry_version": max(previous_floor, version),
+            "max_reference_version": max(reference_floor, reference_version),
             "accepted": [*current["accepted"], entry][-nonce_cap:],
         }
         _validate_state(updated, nonce_cap=nonce_cap)
@@ -1810,9 +2107,20 @@ def _argument_parser() -> argparse.ArgumentParser:
     verdict = commands.add_parser("verdict", help="bound report coverage; never writes state")
     _add_audit_paths(verdict)
 
-    initialize = commands.add_parser("init-state", help="bootstrap an operator registry floor")
+    initialize = commands.add_parser("init-state", help="bootstrap operator version floors")
     initialize.add_argument("state", type=Path)
-    initialize.add_argument("--registry", type=Path, required=True)
+    initialize.add_argument(
+        "--min-revision",
+        type=int,
+        default=0,
+        help="operator registry floor; no registry is read (default 0)",
+    )
+    initialize.add_argument(
+        "--min-reference-version",
+        type=int,
+        default=0,
+        help="operator measurements-document floor; no reference is read (default 0)",
+    )
     initialize.add_argument(
         "--previous-state",
         type=Path,
@@ -1821,7 +2129,13 @@ def _argument_parser() -> argparse.ArgumentParser:
 
     query = commands.add_parser("state", help="read-only accepted-state summary")
     query.add_argument("state", type=Path)
-    query.add_argument("--revision", action="store_true", help="print only the current floor")
+    floors = query.add_mutually_exclusive_group()
+    floors.add_argument("--revision", action="store_true", help="print only the registry floor")
+    floors.add_argument(
+        "--reference-version",
+        action="store_true",
+        help="print only the measurements-document floor",
+    )
 
     accept = commands.add_parser("accept", help="record one covered verifier report")
     accept.add_argument("state", type=Path)
@@ -1868,22 +2182,27 @@ def main(argv: list[str] | None = None) -> int:
             )
             print("INPUT-GUARD PASS structure only; signatures and attestation are NOT verified")
         elif arguments.command == "init-state":
-            registry = load_json(arguments.registry)
+            floors = {
+                "min_revision": arguments.min_revision,
+                "min_reference_version": arguments.min_reference_version,
+            }
             if arguments.previous_state is None:
-                initialized = init_state(arguments.state, registry)
+                initialized = init_state(arguments.state, **floors)
                 print(
                     "STATE-INIT "
                     f"max_registry_version={initialized['max_registry_version']} "
+                    f"max_reference_version={initialized['max_reference_version']} "
                     "accepted_entries=0; bootstrap is not an accepted attestation"
                 )
             else:
                 initialized, previous_floor = init_state_from_previous(
-                    arguments.state, registry, arguments.previous_state
+                    arguments.state, arguments.previous_state, **floors
                 )
                 # Counts and floors only: never a nonce or other state content.
                 print(
                     "STATE-INIT "
                     f"max_registry_version={initialized['max_registry_version']} "
+                    f"max_reference_version={initialized['max_reference_version']} "
                     f"accepted_entries={len(initialized['accepted'])} "
                     f"previous_max_registry_version={previous_floor} carried; "
                     "bootstrap is not an accepted attestation"
@@ -1892,10 +2211,13 @@ def main(argv: list[str] | None = None) -> int:
             current = load_state(arguments.state)
             if arguments.revision:
                 print(current["max_registry_version"])
+            elif arguments.reference_version:
+                print(current["max_reference_version"])
             else:
                 print(
                     f"STATE accepted_entries={len(current['accepted'])} "
-                    f"max_registry_version={current['max_registry_version']}"
+                    f"max_registry_version={current['max_registry_version']} "
+                    f"max_reference_version={current['max_reference_version']}"
                 )
         elif arguments.command == "verdict":
             verify_audit_inputs(**_audit_cli_kwargs(arguments))
@@ -1904,7 +2226,8 @@ def main(argv: list[str] | None = None) -> int:
             accepted = accept_audit(arguments.state, **_audit_cli_kwargs(arguments))
             print(
                 f"ACCEPT accepted_entries={len(accepted['accepted'])} "
-                f"max_registry_version={accepted['max_registry_version']}"
+                f"max_registry_version={accepted['max_registry_version']} "
+                f"max_reference_version={accepted['max_reference_version']}"
             )
     except AuditError as exc:
         print(f"error: {exc}", file=sys.stderr)

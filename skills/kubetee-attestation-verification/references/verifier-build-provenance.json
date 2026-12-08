@@ -1,7 +1,7 @@
 {
   "schema": "kubetee.verifier-build-provenance/1",
   "upstream_url": "https://github.com/KubeTEE-AI/kubetee-attestation-verifier",
-  "upstream_commit": "77bb4b52c4c2595ed9c2191e4e4d31c2a07184b2",
+  "upstream_commit": "1316e4b63d2b0476908e275a88ebbf22a4d5a735",
   "upstream_cargo_lock_present": false,
   "upstream_license": "Apache-2.0",
   "upstream_license_path": "LICENSE",
