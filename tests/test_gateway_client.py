@@ -630,7 +630,8 @@ def test_stream_uses_incremental_sse_parsing_for_fragmentation_reasoning_usage_a
 
     result = client.stream("stream-model")
 
-    assert result["stream_classification"] == "STREAMING"
+    # Seven chunks were read, but two deltas are too few to tell how they were delivered.
+    assert result["stream_classification"] == "INCONCLUSIVE"
     assert result["arrival_bursts"] == 7
     assert result["event_count"] == 4
     assert result["delta_count"] == 2
@@ -1735,7 +1736,7 @@ def test_stream_reports_finish_reason_and_a_cap_spent_on_reasoning():
     assert spent["cap_reached_before_answer"] is True
     # Reasoning deltas are streamed output: they count as deltas and as arrival bursts.
     assert spent["delta_count"] == 1
-    assert spent["stream_classification"] == "STREAMING"
+    assert spent["stream_classification"] == "INCONCLUSIVE"
     assert answered["finish_reason"] == "stop"
     assert answered["cap_reached_before_answer"] is False
     assert answered["delta_count"] == 2
@@ -1768,7 +1769,7 @@ def test_stream_counts_arrivals_not_filled_read_buffers():
 
     assert result["ok"] is True
     assert result["arrival_bursts"] == 3
-    assert result["stream_classification"] == "STREAMING"
+    assert result["delta_count"] == 2
 
 
 def test_stream_over_a_real_connection_sees_each_delayed_chunk_as_its_own_burst():
@@ -1813,7 +1814,8 @@ def test_stream_over_a_real_connection_sees_each_delayed_chunk_as_its_own_burst(
 
     def clock():
         tick = next(ticks)
-        if tick >= 1:
+        # Ticks 0 and 1 are the send and the headers; the first read is tick 2.
+        if tick >= 2:
             release.set()
         return float(tick)
 
@@ -1833,7 +1835,7 @@ def test_stream_over_a_real_connection_sees_each_delayed_chunk_as_its_own_burst(
 
     assert result["ok"] is True
     assert result["arrival_bursts"] >= 2
-    assert result["stream_classification"] == "STREAMING"
+    assert result["distinct_delta_arrivals"] == 2
     assert result["delta_times"][0] < result["delta_times"][-1]
     assert result["finish_reason"] == "stop"
 
@@ -2141,3 +2143,110 @@ def test_stream_prints_a_bounded_number_of_times_and_complete_counts():
     assert result["times_truncated"] is True
     assert result["first_delta_time"] < result["last_delta_time"]
     assert result["last_delta_time"] > result["delta_times"][-1]
+
+
+# --- the delivery verdict rests on arrival times, not on chunk counts --------
+
+
+def timed_stream(arrivals, *, sent=100.0, headers=0.2):
+    """Run the stream probe over deltas that arrive at the given seconds after sending.
+
+    Deltas with the same time arrive in one read, as they do on a real connection.
+    """
+
+    groups = {}
+    for when in arrivals:
+        groups.setdefault(when, []).append(b'data: {"choices":[{"delta":{"content":"1\\n"}}]}\n\n')
+    chunks = [b"".join(parts) for parts in groups.values()] + [b"data: [DONE]\n\n"]
+    last = max(arrivals) if arrivals else headers
+    clock = iter(
+        [sent, sent + headers, *(sent + when for when in groups), sent + last, sent + last]
+    )
+    return make_client(fed_transport(chunks), clock=lambda: next(clock)).stream("model")
+
+
+# The shape a live probe of a reasoning model showed: many chunks read, yet all seven
+# deltas within 0.12 ms of each other. The live report gave the counts and that spread;
+# the individual times below are filled in to match them.
+RECORDED_ONE_INSTANT = [2.412903, 2.412911, 2.412934, 2.412951, 2.412977, 2.413002, 2.413023]
+
+
+def test_many_chunks_in_one_instant_are_not_streaming():
+    result = timed_stream(RECORDED_ONE_INSTANT)
+
+    assert result["arrival_bursts"] >= 7
+    assert result["stream_classification"] == "INCONCLUSIVE"
+    assert result["delta_spread_seconds"] == pytest.approx(0.00012)
+
+
+def test_deltas_spread_over_time_are_streaming():
+    arrivals = [0.8 + 0.05 * index for index in range(40)]
+
+    result = timed_stream(arrivals)
+
+    assert result["stream_classification"] == "STREAMING"
+    assert result["delta_spread_seconds"] == pytest.approx(1.95)
+    assert result["distinct_delta_arrivals"] == 40
+    assert result["first_delta_time"] == pytest.approx(0.8)
+    assert result["headers_time"] == pytest.approx(0.2)
+
+
+def test_a_long_answer_that_arrives_at_once_after_a_wait_is_buffered():
+    arrivals = [6.5 + 0.0001 * index for index in range(60)]
+
+    result = timed_stream(arrivals, headers=6.4)
+
+    assert result["stream_classification"] == "BUFFERED"
+    assert result["delta_spread_seconds"] < gateway.BUFFERED_MAX_SPREAD_SECONDS
+    assert result["first_delta_time"] >= gateway.BUFFERED_MIN_WAIT_SECONDS
+
+
+def test_an_answer_too_short_to_tell_is_inconclusive_even_when_spread():
+    result = timed_stream([0.5, 1.0, 1.5])
+
+    assert result["stream_classification"] == "INCONCLUSIVE"
+
+
+@pytest.mark.parametrize(
+    "arrivals, verdict",
+    [
+        # Enough deltas and spread, but only two arrival times: two large batches.
+        ([1.0] * 10 + [2.0] * 10, "INCONCLUSIVE"),
+        # At once, but with no wait before it: a fast answer, not shown to be buffered.
+        ([0.2 + 0.0001 * index for index in range(20)], "INCONCLUSIVE"),
+        # Spread just under the threshold.
+        ([1.0 + 0.01 * index for index in range(20)], "INCONCLUSIVE"),
+        # Exactly the thresholds.
+        ([1.0, 1.1, 1.2, 1.3, 1.3, 1.3, 1.3, 1.3], "STREAMING"),
+        ([1.0] * 7 + [1.05], "BUFFERED"),
+        ([], "INCONCLUSIVE"),
+    ],
+)
+def test_verdict_boundaries(arrivals, verdict):
+    assert gateway.stream_verdict(arrivals) == verdict
+
+
+def test_the_stream_probe_asks_for_an_answer_long_enough_to_tell_within_the_cap():
+    stream = fed_transport([b"data: [DONE]\n\n"])
+    make_client(stream).stream("model")
+    complete = FakeTransport()
+    complete.add_json(OFFICIAL_COMPLETIONS, probe_reply("OK"))
+    make_client(complete).complete("model")
+
+    streamed = json.loads(stream.calls[0].request.data)
+    assert streamed["messages"] == [{"role": "user", "content": gateway.STREAM_PROMPT}]
+    assert "1 to 100" in gateway.STREAM_PROMPT
+    assert streamed["max_tokens"] == gateway.DEFAULT_PROBE_MAX_TOKENS
+    # The one-word probe is unchanged.
+    assert json.loads(complete.calls[0].request.data)["messages"][0]["content"] == (
+        gateway.SYNTHETIC_PROMPT
+    )
+
+
+def test_stream_documents_state_the_time_based_rule():
+    for name in ("kubetee-gateway-quickstart", "kubetee-request-troubleshooting"):
+        document = (REPO_ROOT / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
+        for fact in ("`BUFFERED`", "`delta_spread_seconds`", "0.3 seconds", "not on the number"):
+            assert fact in document, (name, fact)
+        assert "more than one observed arrival burst" not in document
+        assert "more than one yields `STREAMING`" not in document

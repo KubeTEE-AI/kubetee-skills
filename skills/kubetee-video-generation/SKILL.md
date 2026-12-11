@@ -40,7 +40,7 @@ Video is billed per second of output, and a job is charged when it is accepted: 
 
 2. Tell the user the `model`, the duration and `estimated_cost_usd`, and wait for an explicit yes for that model and that amount.
 
-3. If `listed` is false or `estimated_cost_usd` is null, no single per-second price is published for this model. Say so, show `prices` as returned, and do not guess a figure. Submit only if the user accepts an unknown cost in so many words.
+3. If `listed` is false, the list at `https://llm.kubetee.ai/gamma/pricing.json` gives no price for this model, and the client refuses to submit a job for it, whatever flag is passed: tell the user, and use a model that list prices. If `listed` is true and `estimated_cost_usd` is null, the list has prices for the model but no single per-second price (`prices` shows them as returned). Say so and do not guess a figure. Only in that second case may a job be submitted, and only if the user accepts an unknown cost in so many words.
 
 ## Procedure
 
@@ -54,7 +54,7 @@ Run commands from this skill directory. Each command prints one compact JSON obj
      --prompt "A drone shot over a foggy pine forest at dawn"
    ```
 
-   `APPROVED_USD` is the `estimated_cost_usd` and `APPROVED_MODEL` the `model` the user said yes to. The client reads the list again, once, before submitting, and refuses to submit when the model it would use is not the approved one or when the approved amount differs from the current estimate: a job is never sent with a model or a price the user was not shown. With `--model ID` (the user's own choice) `--approved-model` is not needed; a model the list names under another kind is refused, and so is a billable request for a model the list gives no price for. With no published price it needs `--approve-unpublished-price` instead. Keep `video_id` from the output.
+   `APPROVED_USD` is the `estimated_cost_usd` and `APPROVED_MODEL` the `model` the user said yes to. The client reads the list again, once, before submitting, and refuses to submit when the model it would use is not the approved one or when the approved amount differs from the current estimate: a job is never sent with a model or a price the user was not shown. With `--model ID` (the user's own choice) `--approved-model` is not needed; a model the list names under another kind is refused, and so is a billable request for a model the list gives no price for. `--approve-unpublished-price` replaces the amount only in the case of step 3 where the model is listed but has no single per-second price; it never makes the client submit a job for a model the list does not price. Keep `video_id` from the output.
 
    | Mode | Flags | Request sent |
    |---|---|---|

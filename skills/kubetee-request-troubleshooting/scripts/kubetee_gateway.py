@@ -28,6 +28,20 @@ from typing import Any, Protocol
 
 DEFAULT_BASE_URL = "https://llm.kubetee.ai/v1"
 SYNTHETIC_PROMPT = "Reply with the single word OK."
+# The stream probe needs an answer long enough to show how it is delivered: a few
+# hundred tokens, still inside the probe cap.
+STREAM_PROMPT = "Count from 1 to 100. Write one number per line and nothing else."
+# The delivery verdict rests on arrival times, never on the number of chunks read.
+# STREAMING: deltas at STREAM_MIN_ARRIVALS or more distinct times, the first and the last
+# at least STREAM_MIN_SPREAD_SECONDS apart.
+# BUFFERED: the deltas arrived within BUFFERED_MAX_SPREAD_SECONDS of each other, after a
+# wait of at least BUFFERED_MIN_WAIT_SECONDS since the request was sent.
+# INCONCLUSIVE: fewer than STREAM_MIN_DELTAS deltas, or timings between the two.
+STREAM_MIN_DELTAS = 8
+STREAM_MIN_ARRIVALS = 4
+STREAM_MIN_SPREAD_SECONDS = 0.3
+BUFFERED_MAX_SPREAD_SECONDS = 0.05
+BUFFERED_MIN_WAIT_SECONDS = 1.0
 # A reasoning model spends tokens on reasoning before the answer, so the probe cap leaves room
 # for both. The model stops as soon as the one-word answer is complete.
 DEFAULT_PROBE_MAX_TOKENS = 512
@@ -226,6 +240,20 @@ def _token_count(value: Any) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         return None
     return value
+
+
+def stream_verdict(delta_times: Sequence[float]) -> str:
+    """Classify delivery from the arrival time of each delta, in seconds since the
+    request was sent."""
+
+    if len(delta_times) < STREAM_MIN_DELTAS:
+        return "INCONCLUSIVE"
+    spread = round(delta_times[-1] - delta_times[0], 6)
+    if spread >= STREAM_MIN_SPREAD_SECONDS and len(set(delta_times)) >= STREAM_MIN_ARRIVALS:
+        return "STREAMING"
+    if spread <= BUFFERED_MAX_SPREAD_SECONDS and delta_times[0] >= BUFFERED_MIN_WAIT_SECONDS:
+        return "BUFFERED"
+    return "INCONCLUSIVE"
 
 
 def _published_count(value: Any) -> int | None:
@@ -821,7 +849,9 @@ class GatewayClient:
         selected_model = _valid_model(model)
         payload = {
             "model": selected_model,
-            "messages": [{"role": "user", "content": SYNTHETIC_PROMPT}],
+            "messages": [
+                {"role": "user", "content": STREAM_PROMPT if stream else SYNTHETIC_PROMPT}
+            ],
             "max_tokens": _probe_max_tokens(max_tokens),
             "stream": stream,
         }
@@ -887,8 +917,11 @@ class GatewayClient:
         selected_model = _valid_model(model)
         request = self._completion_request(selected_model, stream=True, max_tokens=max_tokens)
         request.add_header("Accept", "text/event-stream")
-        response = self._send(request)
+        # Times are counted from the moment the request is sent, so the wait for the
+        # first delta is part of what is measured.
         started = self._clock()
+        response = self._send(request)
+        headers_time = round(max(0.0, self._clock() - started), 6)
         parser = _SSEParser()
         decoder = codecs.getincrementaldecoder("utf-8-sig")(errors="strict")
         batch_times = []
@@ -999,7 +1032,13 @@ class GatewayClient:
             "last_delta_time": delta_times[-1] if delta_times else None,
             "done_seen": done_seen,
             "premature_eof": not done_seen,
-            "stream_classification": "STREAMING" if arrival_bursts > 1 else "INCONCLUSIVE",
+            # From delta arrival times only; `arrival_bursts` is not evidence of streaming.
+            "stream_classification": stream_verdict(delta_times),
+            "headers_time": headers_time,
+            "delta_spread_seconds": (
+                round(delta_times[-1] - delta_times[0], 6) if delta_times else None
+            ),
+            "distinct_delta_arrivals": len(set(delta_times)),
             "finish_reason": finish_reason,
             "cap_reached_before_answer": finish_reason == "length" and content == "",
             "content_present": bool(content),

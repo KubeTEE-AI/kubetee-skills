@@ -107,6 +107,22 @@ sent with a model the user was not shown. A gateway model rename therefore
 needs no new package. No package, and neither shared client, names a model, a
 vendor or a product; a test enforces it.
 
+A live test of the unreleased versions found two more defects, fixed without
+a version change:
+
+- The stream verdict counted chunks read, so a short answer delivered in one
+  instant was called `STREAMING`. The verdict now rests on delta arrival
+  times, counted from the moment the request is sent: `STREAMING` needs at
+  least 8 deltas at 4 or more distinct times spread over at least 0.3
+  seconds; `BUFFERED` is at least 8 deltas within 0.05 seconds after a wait
+  of at least 1 second; anything else is `INCONCLUSIVE`. The stream probe
+  asks for a longer answer so that there is something to measure, and the
+  output reports the measured spread.
+- The generation documents said a model with no price in the list could be
+  submitted after the user accepted an unknown cost. The client refuses that,
+  as intended; the documents now say so. `--approve-unpublished-price`
+  applies only to a listed video model with no single per-second price.
+
 ## Client support boundaries
 
 All packages are designed to expose the open Agent Skills package shape: root `SKILL.md`, YAML frontmatter, and optional accompanying files. Support for invoking a skill is not implied by support for downloading it.
