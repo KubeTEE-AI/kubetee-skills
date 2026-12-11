@@ -54,7 +54,7 @@ Run commands from this skill directory. Each command prints one compact JSON obj
      --prompt "A drone shot over a foggy pine forest at dawn"
    ```
 
-   `APPROVED_USD` is the `estimated_cost_usd` and `APPROVED_MODEL` the `model` the user said yes to. The client reads the list again, once, before submitting, and refuses to submit when the model it would use is not the approved one or when the approved amount differs from the current estimate: a job is never sent with a model or a price the user was not shown. With `--model ID` (the user's own choice) `--approved-model` is not needed; a model the list names under another kind is refused. With no published price it needs `--approve-unpublished-price` instead. Keep `video_id` from the output.
+   `APPROVED_USD` is the `estimated_cost_usd` and `APPROVED_MODEL` the `model` the user said yes to. The client reads the list again, once, before submitting, and refuses to submit when the model it would use is not the approved one or when the approved amount differs from the current estimate: a job is never sent with a model or a price the user was not shown. With `--model ID` (the user's own choice) `--approved-model` is not needed; a model the list names under another kind is refused, and so is a billable request for a model the list gives no price for. With no published price it needs `--approve-unpublished-price` instead. Keep `video_id` from the output.
 
    | Mode | Flags | Request sent |
    |---|---|---|

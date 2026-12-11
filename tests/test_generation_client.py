@@ -302,12 +302,15 @@ def test_video_create_submits_nothing_without_approval_of_the_current_estimate(a
 
 def test_video_create_with_no_published_price_needs_the_explicit_unknown_cost_flag():
     transport = FakeTransport()
-    transport.add_prices({})
-    transport.add_prices({})
+    # Listed, but with two per-second prices: no single price can be estimated.
+    for _ in range(2):
+        transport.add_prices(
+            {VIDEO_ID: {"output_cost_per_second": 1, "output_cost_per_second_2k": 2}}
+        )
     transport.add_json("POST", VIDEOS, video_object())
     client = make_client(transport)
 
-    unlisted = {"aspect_ratio": "1:1", "model": "acme/unlisted"}
+    unlisted = {"aspect_ratio": "1:1", "model": VIDEO_ID}
     error = error_of(client.video_create, "p", 6, approved_cost_usd=1.5, **unlisted)
     assert error.category == "approval_required"
     assert transport.methods() == [("GET", PRICING)]
@@ -1639,17 +1642,17 @@ def test_an_explicit_model_of_another_kind_is_refused_before_any_charged_request
     assert transport.methods() == [("GET", PRICING)] * 4
 
 
-def test_an_explicit_model_the_list_does_not_know_is_sent_as_written(tmp_path):
+def test_an_explicit_listed_model_is_sent_as_written(tmp_path):
     transport = FakeTransport()
     transport.add_prices()
     transport.add_json("POST", f"{BASE}/images/generations", image_payload(PNG))
 
     result = strict_client(transport).image_generate(
-        "p", str(tmp_path), approve_billable=True, model="acme/private-image"
+        "p", str(tmp_path), approve_billable=True, model=IMAGE_ID
     )
 
-    assert (result["model"], result["model_source"]) == ("acme/private-image", "argument")
-    assert json.loads(transport.calls[-1][0].data)["model"] == "acme/private-image"
+    assert (result["model"], result["model_source"]) == (IMAGE_ID, "argument")
+    assert json.loads(transport.calls[-1][0].data)["model"] == IMAGE_ID
 
 
 @pytest.mark.parametrize("model", ["", " acme/x", "acme/x y", "a" * 201, "acme/x\n", 7])
@@ -1737,13 +1740,7 @@ def test_a_charged_request_reads_the_list_once_keyless_and_sends_the_shown_model
         {"status": 503, "body": b"{}"},
         {"body": b"not json"},
         {"body": b"[]"},
-        {"body": b'{"models":[{"model":"acme/x y","mode":"chat"}]}'},
-        {"body": b'{"models":[{"model":"acme/x","mode":7}]}'},
-        {"body": b'{"models":["acme/x"]}'},
-        {
-            "body": b'{"models":[{"model":"acme/x","mode":"chat"},'
-            b'{"model":"acme/x","mode":"decisions"}]}'
-        },
+        {"body": b'{"models":{}}'},
         {"exception": OSError("synthetic")},
     ],
 )
@@ -1809,3 +1806,105 @@ def test_cli_model_options_reach_the_client(tmp_path):
         ["video-quote", "--seconds", "6", "--model", "acme/unlisted"], FakeTransport(), environ={}
     )
     assert (code, quote["model"], quote["listed"]) == (0, "acme/unlisted", False)
+
+
+# --- review of the resolution: odd list entries, and models with no price ----
+
+ODD_ENTRIES = [
+    {"model": "acme/x y", "mode": "chat"},
+    {"model": "acme/*", "mode": "image_generation"},
+    {"model": "acme/odd-kind", "mode": 7},
+    {"model": 5, "mode": "decisions"},
+    "not-an-entry",
+]
+
+
+@pytest.mark.parametrize(
+    "kind, model", [("video", VIDEO_ID), ("image", IMAGE_ID), ("decision", DECISION_ID)]
+)
+def test_odd_entries_in_the_list_are_ignored_and_counted_not_fatal(kind, model):
+    document = price_document()
+    document["models"] = [*ODD_ENTRIES, *document["models"]]
+    transport = FakeTransport()
+    transport.add_json("GET", PRICING, document)
+
+    result = strict_client(transport).price(kind)
+
+    assert (result["model"], result["model_source"]) == (model, "catalog")
+    assert result["catalog_entries_ignored"] == len(ODD_ENTRIES)
+    assert result["price_list"] == PRICING
+
+
+def test_a_clean_list_reports_no_ignored_entry():
+    transport = FakeTransport()
+    transport.add_prices()
+
+    assert strict_client(transport).price("video")["catalog_entries_ignored"] == 0
+
+
+def test_one_id_under_two_kinds_is_ignored_and_the_other_kinds_still_resolve():
+    document = price_document()
+    document["models"].append({"model": IMAGE_ID, "mode": "chat", "usd_per_token": []})
+    transport = FakeTransport()
+    transport.add_json("GET", PRICING, document)
+    transport.add_json("GET", PRICING, document)
+    client = strict_client(transport)
+
+    assert client.price("video")["model"] == VIDEO_ID
+    error = error_of(client.price, "image")
+    assert error.category == "response"
+    assert "--model" in error.message and PRICING in error.message
+    assert "unreadable entries were ignored" in error.message
+
+
+def test_a_kind_whose_only_entry_is_odd_fails_with_a_next_step():
+    transport = FakeTransport()
+    transport.add_json("GET", PRICING, {"models": ODD_ENTRIES})
+
+    error = error_of(strict_client(transport).price, "image")
+
+    assert error.category == "response"
+    assert PRICING in error.message and "--model" in error.message
+    assert f"{len(ODD_ENTRIES)} unreadable entries were ignored" in error.message
+
+
+@pytest.mark.parametrize("name", CHARGED_POSTS)
+@pytest.mark.parametrize(
+    "prices",
+    [
+        # Not in the list at all.
+        None,
+        # In the list, with no price.
+        {"acme/unpriced": {}},
+    ],
+)
+def test_a_charged_request_for_a_model_with_no_published_price_is_refused(tmp_path, name, prices):
+    transport = FakeTransport()
+    kinds = {
+        "acme/unpriced": generation.KIND_MODES[
+            {"edit": "image", "decide": "decision"}.get(name, name)
+        ]
+    }
+    transport.add_json("GET", PRICING, price_document(prices, kinds if prices else None))
+    client = strict_client(transport)
+    options = {"model": "acme/unpriced"}
+    calls = charged_calls(client, tmp_path, **options)
+    if name == "video":
+        calls["video"] = lambda: client.video_create(
+            "p", 6, aspect_ratio="1:1", approve_unpublished_price=True, **options
+        )
+
+    error = error_of(calls[name])
+
+    assert error.category == "usage"
+    assert "no price in the public price list" in error.message and PRICING in error.message
+    assert transport.methods() == [("GET", PRICING)]
+
+
+def test_the_price_step_still_reports_an_unlisted_model_without_sending_anything():
+    transport = FakeTransport()
+    transport.add_prices()
+
+    result = strict_client(transport, key=None).price("image", "acme/unpriced")
+
+    assert (result["listed"], result["usd_per_image"]) == (False, None)

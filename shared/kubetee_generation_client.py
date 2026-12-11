@@ -420,34 +420,46 @@ def _valid_model_id(value: Any, error_class: type[ClientError]) -> str:
     return value
 
 
-def _catalog_models(document: Any) -> dict[str, str | None]:
-    """Every model ID in the price list, with its kind as the list states it."""
+def _catalog_models(document: Any) -> tuple[dict[str, str | None], int]:
+    """Every usable model ID in the price list with its kind, and how many entries were ignored.
+
+    An entry this helper cannot read (an unusual ID, a kind that is not text, one ID under
+    two kinds) is left out and counted: one odd entry must not stop every command.
+    """
 
     if not isinstance(document, dict) or not isinstance(document.get("models"), list):
         raise ResponseError("price list must be an object with models[]")
     listed: dict[str, str | None] = {}
+    conflicting: set[str] = set()
+    ignored = 0
     for entry in document["models"]:
-        if not isinstance(entry, dict):
-            raise ResponseError("every price list entry must be an object")
-        model = _valid_model_id(entry.get("model"), ResponseError)
-        mode = entry.get("mode")
-        if mode is not None and not isinstance(mode, str):
-            raise ResponseError("price list entry has a kind this helper cannot read")
-        if listed.setdefault(model, mode) != mode:
+        model = entry.get("model") if isinstance(entry, dict) else None
+        mode = entry.get("mode") if isinstance(entry, dict) else None
+        usable = isinstance(model, str) and _MODEL_ID.fullmatch(model) is not None
+        if not usable or not (mode is None or isinstance(mode, str)):
+            ignored += 1
+        elif listed.setdefault(model, mode) != mode:
             # One ID under two kinds: the list cannot say what the model is.
-            raise ResponseError("price list names one model under two kinds")
-    return listed
+            conflicting.add(model)
+            ignored += 1
+    for model in conflicting:
+        del listed[model]
+        ignored += 1
+    return listed, ignored
 
 
-def select_model(document: Any, kind: str, model: str | None, catalog_url: str) -> tuple[str, str]:
-    """The model of a command and where it came from: `argument` or `catalog`.
+def select_model(
+    document: Any, kind: str, model: str | None, catalog_url: str
+) -> tuple[str, str, int]:
+    """The model of a command, where it came from (`argument` or `catalog`), and the
+    number of price list entries that were ignored as unreadable.
 
     Without an explicit model, exactly one public model of the kind must be listed.
     An explicit model is used as written unless the list names it under another kind.
     """
 
     mode = KIND_MODES[kind]
-    listed = _catalog_models(document)
+    listed, ignored = _catalog_models(document)
     if model is not None:
         chosen = _valid_model_id(model, UsageError)
         known = listed.get(chosen)
@@ -456,11 +468,13 @@ def select_model(document: Any, kind: str, model: str | None, catalog_url: str) 
                 f"model {chosen} is listed as kind {_single_line(known, limit=48)}, not {mode}; "
                 "nothing was sent"
             )
-        return chosen, "argument"
+        return chosen, "argument", ignored
     candidates = sorted(name for name, known in listed.items() if known == mode)
     if not candidates:
+        skipped = f" ({ignored} unreadable entries were ignored)" if ignored else ""
         raise ResponseError(
-            f"no public model of kind {mode} is listed at {catalog_url}; nothing was sent"
+            f"no usable public model of kind {mode} is listed at {catalog_url}{skipped}; "
+            "nothing was sent. Check that list, or pass the model the user names with --model"
         )
     if len(candidates) > 1:
         raise UsageError(
@@ -468,7 +482,7 @@ def select_model(document: Any, kind: str, model: str | None, catalog_url: str) 
             f"{', '.join(candidates[:12])}. Ask the user which one and pass it with --model; "
             "nothing was sent"
         )
-    return candidates[0], "catalog"
+    return candidates[0], "catalog", ignored
 
 
 def _unit_price(prices: list[dict[str, float | int]], *fields: str) -> float | None:
@@ -683,7 +697,7 @@ class GenerationClient:
         request = self._request(PRICING_PATH, authenticated=False)
         reply = self._exchange(request)
         document = self._json_object(reply)
-        selected, source = select_model(document, kind, model, request.full_url)
+        selected, source, ignored = select_model(document, kind, model, request.full_url)
         prices = _price_entries(document, selected)
         return {
             "ok": True,
@@ -693,6 +707,9 @@ class GenerationClient:
             "model": selected,
             # `catalog`: the one public model of this kind. `argument`: given with --model.
             "model_source": source,
+            "price_list": request.full_url,
+            # Entries of the list that could not be read and were left out.
+            "catalog_entries_ignored": ignored,
             "listed": bool(prices),
             "currency": self._safe(document.get("currency", "unknown"), limit=16),
             "prices": prices,
@@ -724,6 +741,13 @@ class GenerationClient:
             raise ApprovalError(
                 f"this request would use model {price['model']}; show it to the user and pass "
                 f"--approved-model {price['model']} once they agree. Nothing was sent"
+            )
+        if not price["listed"]:
+            # The user cannot have been told what this costs.
+            raise UsageError(
+                f"model {price['model']} has no price in the public price list at "
+                f"{price['price_list']}, so its cost cannot be shown; nothing was sent. "
+                "Use a model that list prices"
             )
         return price
 

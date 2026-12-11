@@ -49,7 +49,7 @@ Run commands from this skill directory. Each command prints one compact JSON obj
      --prompt "A lighthouse at dusk, watercolor" --output-dir OUTPUT_DIR
    ```
 
-   `APPROVED_MODEL` is the `model` the price step printed and the user said yes to. The client reads the list again, once, before sending, and refuses to send when the model it would use is not the approved one: a billable request is never sent with a model the user was not shown. With `--model ID` (the user's own choice) `--approved-model` is not needed; a model the list names under another kind is refused. The output repeats `model` and `model_source`.
+   `APPROVED_MODEL` is the `model` the price step printed and the user said yes to. The client reads the list again, once, before sending, and refuses to send when the model it would use is not the approved one: a billable request is never sent with a model the user was not shown. With `--model ID` (the user's own choice) `--approved-model` is not needed; a model the list names under another kind is refused, and so is a billable request for a model the list gives no price for. The output repeats `model` and `model_source`.
 
    The request is `POST /v1/images/generations` with JSON `model`, `prompt` and `n`. Optional: `--count N` (billed per image) and `--size WIDTHxHEIGHT`. Which sizes are accepted is the gateway's and the model's limit, not this client's.
 

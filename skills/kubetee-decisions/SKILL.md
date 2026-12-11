@@ -84,7 +84,7 @@ python3 scripts/kubetee_generation.py decide --approve-billable \
   --approved-model APPROVED_MODEL --route systemone --request-file REQUEST_JSON
 ```
 
-`APPROVED_MODEL` is the `model` the price step printed and the user said yes to. The client reads the list again, once, before sending, and refuses to send when the model it would use is not the approved one: a billable request is never sent with a model the user was not shown. With `--model ID` (the user's own choice) `--approved-model` is not needed; a model the list names under another kind is refused. The output repeats `model` and `model_source`. A `model` written in the request file counts as the user's own choice.
+`APPROVED_MODEL` is the `model` the price step printed and the user said yes to. The client reads the list again, once, before sending, and refuses to send when the model it would use is not the approved one: a billable request is never sent with a model the user was not shown. With `--model ID` (the user's own choice) `--approved-model` is not needed; a model the list names under another kind is refused, and so is a billable request for a model the list gives no price for. The output repeats `model` and `model_source`. A `model` written in the request file counts as the user's own choice.
 
 Use `--route decisions` for the second shape. The command prints one compact JSON object.
 
