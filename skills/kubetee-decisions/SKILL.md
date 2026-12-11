@@ -1,0 +1,112 @@
+---
+name: kubetee-decisions
+description: Ask yes/no, choice and score questions about text with REAX-1.4 on KubeTEE.
+license: MIT
+compatibility: Python 3.10+ with TLS 1.3; KubeTEE OpenAI-compatible client gateway
+metadata:
+  author: KubeTEE-AI
+  version: "0.1.0"
+allowed-tools: Read, Glob, Grep
+permissions:
+  - "environment: KUBETEE_API_KEY and KUBETEE_BASE_URL"
+  - "network: public KubeTEE HTTPS; custom destinations require explicit opt-in"
+  - "file_read: one caller-selected JSON request file"
+---
+
+# KubeTEE Decisions
+
+Ask the decision model `decisionmodels/reax-1.4-tee` structured questions about a text through `https://llm.kubetee.ai/v1`. It answers with probabilities, not prose: yes/no, one of several choices, or a score on a scale. The packaged standard-library client sends one explicitly approved request and never resubmits.
+
+The model is text only. Images, audio, video and bounding-box questions are refused; the client rejects them before any request.
+
+## Prerequisites
+
+- A client-scoped key in `KUBETEE_API_KEY`. Never use a master, provider, or administration credential, and never put the key in prompts, files, command arguments, or logs.
+- Python 3.10+. No dependency is installed.
+- The key must be allowed to use the model. Check with the `kubetee-model-discovery` skill; if the ID is missing, request access from the service owner.
+
+## Cost
+
+Read the current price before any request; this sends no key:
+
+```bash
+python3 scripts/kubetee_generation.py price --kind decision
+```
+
+The price is read from `https://llm.kubetee.ai/gamma/pricing.json` at that moment. Tell the user the price and that the charge grows with the length of the text, then get an explicit yes. Never quote a price from memory, from this file, or from an earlier run. If `listed` is false, say that no price is published, show `prices` as returned, and do not guess.
+
+## Write the request
+
+Put the request body in a local JSON file. The client sets `model` itself. Two routes take the same questions in two shapes; pick one.
+
+`POST /v1/systemone`: `state` is the text being judged, `questions` is an object keyed by your own names.
+
+```json
+{
+  "state": "Customer wrote: I was charged twice for order 4411 and want one charge refunded today.",
+  "questions": {
+    "is_refund_request": {"type": "noul", "instructions": "Is the customer asking for a refund?"},
+    "urgency": {"type": "choice", "instructions": "How urgent is this?",
+                "criteria": {"low": "can wait a week", "high": "needs action today"}},
+    "frustration": {"type": "score", "instructions": "How frustrated is the customer?",
+                    "criteria": ["calm", "mildly annoyed", "angry"]}
+  }
+}
+```
+
+`POST /v1/decisions`: `input` is the text, `questions` is a list; answers come back in the same order.
+
+```json
+{
+  "input": "Customer wrote: I was charged twice for order 4411 and want one charge refunded today.",
+  "questions": [
+    {"type": "predicate", "name": "is_refund_request", "instructions": "Is the customer asking for a refund?"},
+    {"type": "choice", "name": "urgency", "instructions": "How urgent is this?",
+     "choices": [{"value": "low", "description": "can wait a week"},
+                 {"value": "high", "description": "needs action today"}]},
+    {"type": "score", "name": "frustration", "instructions": "How frustrated is the customer?",
+     "levels": [{"label": "calm"}, {"label": "mildly annoyed"}, {"label": "angry"}]}
+  ]
+}
+```
+
+Score levels run from lowest to highest; the score is a level index.
+
+## Procedure
+
+Run from this skill directory, only after the user approved the billable request:
+
+```bash
+python3 scripts/kubetee_generation.py decide --approve-billable \
+  --route systemone --request-file ./request.json
+```
+
+Use `--route decisions` for the second shape. The command prints one compact JSON object.
+
+## Reading the answer
+
+| Field | Meaning |
+|---|---|
+| `answers` | On `systemone`, an object with your question names; on `decisions`, a list in question order. |
+| yes/no | `noul` (systemone) or `probability` (decisions): the probability that the answer is yes. |
+| choice | `choice` is the selected value; `probabilities` gives every option; `confidence` may accompany it. |
+| score | `score` is a position on your scale; `legend` maps level indexes to your labels; `probabilities` and `confidence` may accompany it. |
+| `usage` | `input_tokens` and `output_tokens` as reported; `null` means not reported, not zero. |
+| `coverage` | `partial` (also `partial_coverage: true`) means the text was too long to be covered in full. |
+
+Report probabilities as probabilities. Do not turn 0.55 into "yes" without saying so. When `partial_coverage` is true, tell the user the answer rests on partial coverage of a very long input and that the request was still billed; shortening or splitting the text is a new billable request that needs a new approval.
+
+## Pitfalls
+
+- A timeout or transport error after the request was sent leaves the outcome unknown: it may have been answered and billed. Report it; do not send it again without a new approval.
+- Answers are model judgments. Do not present them as verified facts about the text.
+- The request file can hold sensitive text. Do not copy it into logs or the conversation beyond what the user asked.
+- Do not use backend, pod, model-management, or gateway-administration routes.
+
+## Controlled development only
+
+A custom URL requires both `--base-url` and `--allow-custom-base`. Custom HTTP and HTTPS bases are restricted to loopback hosts. URL credentials, queries, fragments and redirects are refused. Never relax these checks for production.
+
+## Verification
+
+The work is complete when the user approved the billable request, exactly one request was sent, and the reported answers, `usage` and `coverage` came from that response. To audit the confidential-computing evidence of the gateway that served the request, use the `kubetee-attestation-verification` skill; it audits the gateway's public evidence and does not by itself prove what produced a given answer.

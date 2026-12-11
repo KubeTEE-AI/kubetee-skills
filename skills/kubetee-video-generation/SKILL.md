@@ -1,0 +1,94 @@
+---
+name: kubetee-video-generation
+description: Generate MiniMax H3 video through the KubeTEE gateway, with the cost approved first.
+license: MIT
+compatibility: Python 3.10+ with TLS 1.3; KubeTEE OpenAI-compatible client gateway
+metadata:
+  author: KubeTEE-AI
+  version: "0.1.0"
+allowed-tools: Read, Glob, Grep
+permissions:
+  - "environment: KUBETEE_API_KEY and KUBETEE_BASE_URL"
+  - "network: public KubeTEE HTTPS; custom destinations require explicit opt-in"
+  - "file_read: caller-selected reference images"
+  - "file_write: one caller-selected new video file"
+---
+
+# KubeTEE Video Generation
+
+Create a video with model `minimaxai/minimax-h3-tee` through `https://llm.kubetee.ai/v1`, using the OpenAI-style videos API: create a job, poll it, download the result. Every video has a generated soundtrack. The packaged standard-library client submits a job only after the user has approved its current cost, and never resubmits.
+
+## Prerequisites
+
+- A client-scoped key in `KUBETEE_API_KEY`. Never use a master, provider, or administration credential, and never put the key in prompts, files, command arguments, or logs.
+- Python 3.10+. No dependency is installed.
+- The key must be allowed to use the model. Check with the `kubetee-model-discovery` skill; if the ID is missing, request access from the service owner.
+
+## Cost comes first
+
+Video is billed per second of output, and the job is charged when it is accepted. Durations under 4 seconds are not supported; the client refuses them before any request.
+
+1. Read the current price and the estimate. This sends no key and submits nothing:
+
+   ```bash
+   python3 scripts/kubetee_generation.py video-quote --seconds 6
+   ```
+
+   The price is read from `https://llm.kubetee.ai/gamma/pricing.json` at that moment. Never quote a price from memory, from this file, or from an earlier run.
+
+2. Tell the user the duration and `estimated_cost_usd`, and wait for an explicit yes for that amount.
+
+3. If `listed` is false or `estimated_cost_usd` is null, no single per-second price is published for this model. Say so, show `prices` as returned, and do not guess a figure. Submit only if the user accepts an unknown cost in so many words.
+
+## Procedure
+
+Run commands from this skill directory. Each command prints one compact JSON object.
+
+1. Submit one job, passing the amount the user approved:
+
+   ```bash
+   python3 scripts/kubetee_generation.py video-create --seconds 6 \
+     --approved-cost-usd APPROVED_USD --prompt "A drone shot over a foggy pine forest at dawn"
+   ```
+
+   `APPROVED_USD` is the `estimated_cost_usd` the user said yes to. The client reads the price again and refuses to submit when the approved amount differs from the current estimate. With no published price it needs `--approve-unpublished-price` instead. Keep `video_id` from the output.
+
+   | Mode | Flags | Request sent |
+   |---|---|---|
+   | Text to video | none | `POST /v1/videos`, multipart fields `model`, `prompt`, `seconds` |
+   | First and last frame | `--mode first-last-frame --reference first.png [--reference last.png]` | the same, plus one `input_references` file part per image, first frame first |
+   | Reference images | `--mode reference --reference a.png [--reference b.jpg ...]` | the same, plus one `input_references` file part per image |
+
+   Optional: `--size WIDTHxHEIGHT` and `--aspect-ratio 16:9`. Reference files are local PNG, JPEG or WebP images and are uploaded as file parts, never as paths or URLs.
+
+2. Poll until the job ends:
+
+   ```bash
+   python3 scripts/kubetee_generation.py video-wait --id VIDEO_ID
+   ```
+
+   This repeats `GET /v1/videos/{id}`. `status` moves from `queued` to `in_progress` to `completed` or `failed`. Generation can take many minutes. `timed_out: true` means only that polling stopped: the job is still running and already billed, so poll again and never create it a second time. `video-status --id VIDEO_ID` reads the state once.
+
+3. Download a completed video to a new file:
+
+   ```bash
+   python3 scripts/kubetee_generation.py video-download --id VIDEO_ID --output clip.mp4
+   ```
+
+   This is `GET /v1/videos/{id}/content`. The file must not exist yet. The output reports `bytes`, `sha256` and `looks_like_mp4`. Download soon after completion: results are kept for a limited time, shown as `expires_at` (Unix time) when the service reports it.
+
+## Pitfalls
+
+- `GET /v1/videos` (listing jobs) returns 404. Keep the `video_id`; there is no way to look it up later.
+- A 404 on status or download means an unknown or expired ID, not a retry signal.
+- A timeout or transport error after `video-create` leaves the outcome unknown: the job may exist and be billed. Report it; do not submit again without a new approval.
+- A `failed` job carries a sanitized `error.message`. Whether a failed job is refunded is decided by the service; check the account's spend instead of assuming.
+- Do not use backend, pod, model-management, or gateway-administration routes.
+
+## Controlled development only
+
+A custom URL requires both `--base-url` and `--allow-custom-base`. Custom HTTP and HTTPS bases are restricted to loopback hosts. URL credentials, queries, fragments and redirects are refused. Never relax these checks for production.
+
+## Verification
+
+The work is complete when the user approved the stated cost before the single create call, the job reached `completed`, and the downloaded file's `bytes` and `sha256` were reported. To audit the confidential-computing evidence of the gateway that served the request, use the `kubetee-attestation-verification` skill; it audits the gateway's public evidence and does not by itself prove what produced a given video.

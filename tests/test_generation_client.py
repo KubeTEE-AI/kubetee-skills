@@ -1,0 +1,953 @@
+import base64
+import io
+import json
+import re
+import ssl
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared"))
+
+import kubetee_generation_client as generation
+from skill_tools import package_skills, validate_repository
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+BASE = "https://llm.kubetee.ai/v1"
+PRICING = "https://llm.kubetee.ai/gamma/pricing.json"
+VIDEOS = f"{BASE}/videos"
+SKILLS = {
+    "kubetee-video-generation": generation.VIDEO_MODEL,
+    "kubetee-image-generation": generation.IMAGE_MODEL,
+    "kubetee-decisions": generation.DECISION_MODEL,
+}
+KEY = "unit-test-key"
+PNG = b"\x89PNG\r\n\x1a\n" + b"synthetic-png"
+JPEG = b"\xff\xd8\xff" + b"synthetic-jpeg"
+# Synthetic prices only: none of these is a real KubeTEE price.
+SYNTHETIC_PRICES = {
+    generation.VIDEO_MODEL: {"output_cost_per_second": 0.25},
+    generation.IMAGE_MODEL: {"output_cost_per_image": 0.5},
+    generation.DECISION_MODEL: {"input_cost_per_token": 0.001, "output_cost_per_token": 0},
+}
+
+
+class FakeResponse(io.BytesIO):
+    def __init__(self, body, status=200, headers=None):
+        super().__init__(body)
+        self.status = status
+        self.headers = headers or {}
+
+
+class FakeTransport:
+    def __init__(self):
+        self.replies = {}
+        self.calls = []
+
+    def add(self, method, url, body=b"{}", *, status=200, headers=None, exception=None):
+        reply = exception or FakeResponse(body, status, headers)
+        self.replies.setdefault((method, url), []).append(reply)
+
+    def add_json(self, method, url, payload, **kwargs):
+        self.add(method, url, json.dumps(payload).encode(), **kwargs)
+
+    def add_prices(self, prices=None):
+        listed = SYNTHETIC_PRICES if prices is None else prices
+        models = [{"model": model, "usd_per_token": [price]} for model, price in listed.items()]
+        self.add_json("GET", PRICING, {"version": 1, "currency": "USD", "models": models})
+
+    def __call__(self, request, timeout, context):
+        self.calls.append((request, timeout, context))
+        key = (request.get_method(), request.full_url)
+        assert self.replies.get(key), f"unexpected request: {key}"
+        reply = self.replies[key].pop(0)
+        if isinstance(reply, BaseException):
+            raise reply
+        return reply
+
+    def methods(self):
+        return [(request.get_method(), request.full_url) for request, _, _ in self.calls]
+
+
+def make_client(transport, key=KEY, **kwargs):
+    return generation.GenerationClient(key, transport=transport, **kwargs)
+
+
+def video_object(status="queued", **overrides):
+    payload = {"id": "video_synthetic-1", "object": "video", "status": status, "seconds": "6"}
+    payload.update(overrides)
+    return payload
+
+
+def multipart_parts(request):
+    boundary = request.get_header("Content-type").split("boundary=", 1)[1].encode()
+    parts = []
+    for raw in request.data.split(b"--" + boundary)[1:-1]:
+        head, _, content = raw.strip(b"\r\n").partition(b"\r\n\r\n")
+        name = re.search(rb'name="([^"]+)"', head).group(1).decode()
+        filename = re.search(rb'filename="([^"]+)"', head)
+        parts.append((name, filename.group(1).decode() if filename else None, content))
+    return parts
+
+
+def write_image(tmp_path, name, content=PNG):
+    path = tmp_path / name
+    path.write_bytes(content)
+    return str(path)
+
+
+def error_of(callable_, *args, **kwargs):
+    with pytest.raises(generation.ClientError) as caught:
+        callable_(*args, **kwargs)
+    return caught.value
+
+
+# --- prices ---------------------------------------------------------------
+
+
+def test_price_is_read_without_a_credential_over_tls13_from_the_public_list():
+    transport = FakeTransport()
+    transport.add_prices()
+
+    result = make_client(transport).price(generation.VIDEO_MODEL)
+
+    request, _, context = transport.calls[0]
+    assert transport.methods() == [("GET", PRICING)]
+    assert request.get_header("Authorization") is None
+    assert context.minimum_version == ssl.TLSVersion.TLSv1_3
+    assert result["listed"] is True
+    assert result["usd_per_second"] == 0.25
+    assert result["prices"] == [{"output_cost_per_second": 0.25}]
+
+
+def test_price_needs_no_key_and_reports_an_unlisted_model_without_guessing():
+    transport = FakeTransport()
+    transport.add_prices({})
+
+    result = make_client(transport, key=None).video_quote(6)
+
+    assert result["listed"] is False
+    assert result["prices"] == []
+    assert result["estimated_cost_usd"] is None
+    assert result["submitted"] is False
+
+
+@pytest.mark.parametrize(
+    "prices",
+    [
+        [{"output_cost_per_second": 0.25}, {"output_cost_per_second": 0.5}],
+        [{"output_cost_per_second": 0.25, "output_cost_per_second_2k": 0.5}],
+        [{"output_cost_per_second": 0.25, "output_cost_per_video_per_second": 0.25}],
+        [{"input_cost_per_token": 0.001}],
+    ],
+)
+def test_ambiguous_or_missing_per_second_prices_never_become_an_estimate(prices):
+    transport = FakeTransport()
+    models = [{"model": generation.VIDEO_MODEL, "usd_per_token": prices}]
+    transport.add_json("GET", PRICING, {"currency": "USD", "models": models})
+
+    result = make_client(transport).video_quote(6)
+
+    assert result["listed"] is True
+    assert result["estimated_cost_usd"] is None
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        [],
+        {"models": {}},
+        {"models": [{"model": generation.VIDEO_MODEL}]},
+        {"models": [{"model": generation.VIDEO_MODEL, "usd_per_token": [{"tiered": {}}]}]},
+        {"models": [{"model": generation.VIDEO_MODEL, "usd_per_token": [{"x": -1}]}]},
+    ],
+)
+def test_unreadable_price_lists_fail_closed(document):
+    transport = FakeTransport()
+    transport.add_json("GET", PRICING, document)
+
+    assert error_of(make_client(transport).price, generation.VIDEO_MODEL).category == "response"
+
+
+@pytest.mark.parametrize("field", ["output_cost_per_video_per_second", "output_cost_per_second"])
+def test_video_quote_multiplies_requested_seconds_by_the_current_price(field):
+    transport = FakeTransport()
+    transport.add_prices({generation.VIDEO_MODEL: {field: 0.25, "input_cost_per_token": 0}})
+
+    assert make_client(transport).video_quote(6.5)["estimated_cost_usd"] == 1.625
+
+
+# --- video ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("seconds", [0, 1, 3.99, -4, float("nan"), float("inf"), True])
+def test_durations_under_four_seconds_are_refused_before_any_request(seconds):
+    transport = FakeTransport()
+    client = make_client(transport)
+
+    assert error_of(client.video_quote, seconds).category == "usage"
+    assert error_of(client.video_create, "p", seconds, approved_cost_usd=1).category == "usage"
+    assert transport.calls == []
+
+
+@pytest.mark.parametrize("approved", [None, 1.49, 1.51, 0.0])
+def test_video_create_submits_nothing_without_approval_of_the_current_estimate(approved):
+    transport = FakeTransport()
+    transport.add_prices()
+
+    error = error_of(make_client(transport).video_create, "p", 6, approved_cost_usd=approved)
+
+    assert error.category == "approval_required"
+    assert "1.500000 USD" in error.message
+    assert transport.methods() == [("GET", PRICING)]
+
+
+def test_video_create_with_no_published_price_needs_the_explicit_unknown_cost_flag():
+    transport = FakeTransport()
+    transport.add_prices({})
+    transport.add_prices({})
+    transport.add_json("POST", VIDEOS, video_object())
+    client = make_client(transport)
+
+    error = error_of(client.video_create, "p", 6, approved_cost_usd=1.5)
+    assert error.category == "approval_required"
+    assert transport.methods() == [("GET", PRICING)]
+
+    result = client.video_create("p", 6, approve_unpublished_price=True)
+    assert result["submitted"] is True
+    assert result["estimated_cost_usd"] is None
+
+
+def test_text_to_video_is_one_multipart_create_with_exact_fields():
+    transport = FakeTransport()
+    transport.add_prices()
+    transport.add_json("POST", VIDEOS, video_object(), headers={"x-litellm-call-id": "call-1"})
+
+    result = make_client(transport).video_create(
+        "a synthetic prompt", 6, approved_cost_usd=1.5, size="1344x768", aspect_ratio="16:9"
+    )
+
+    assert transport.methods() == [("GET", PRICING), ("POST", VIDEOS)]
+    request = transport.calls[1][0]
+    assert request.get_header("Authorization") == f"Bearer {KEY}"
+    assert multipart_parts(request) == [
+        ("model", None, b"minimaxai/minimax-h3-tee"),
+        ("prompt", None, b"a synthetic prompt"),
+        ("seconds", None, b"6"),
+        ("size", None, b"1344x768"),
+        ("aspect_ratio", None, b"16:9"),
+    ]
+    assert result["video_id"] == "video_synthetic-1"
+    assert result["status"] == "queued"
+    assert result["call_id"] == "call-1"
+    assert result["estimated_cost_usd"] == 1.5
+    assert result["submitted"] is True
+
+
+@pytest.mark.parametrize(
+    "mode, names, task",
+    [
+        ("first-last-frame", ["first.png", "last.jpg"], "fl2va"),
+        ("first-last-frame", ["first.png"], "fl2va"),
+        ("reference", ["a.png", "b.jpg", "c.webp"], "ref2va"),
+    ],
+)
+def test_reference_images_are_sent_as_ordered_file_parts(tmp_path, mode, names, task):
+    contents = [PNG + str(index).encode() for index in range(len(names))]
+    paths = [write_image(tmp_path, name, content) for name, content in zip(names, contents)]
+    transport = FakeTransport()
+    transport.add_prices()
+    transport.add_json("POST", VIDEOS, video_object())
+
+    result = make_client(transport).video_create(
+        "p", 4, approved_cost_usd=1.0, mode=mode, references=generation.load_uploads(paths)
+    )
+
+    parts = multipart_parts(transport.calls[1][0])
+    files = [part for part in parts if part[1] is not None]
+    assert [name for name, _, _ in files] == ["input_references"] * len(names)
+    assert [content for _, _, content in files] == contents
+    assert ("extra_params", None, json.dumps({"task": task}).encode()) in parts
+    assert not any(str(tmp_path).encode() in part[2] for part in parts)
+    assert str(tmp_path).encode() not in transport.calls[1][0].data
+    assert result["reference_count"] == len(names)
+
+
+@pytest.mark.parametrize(
+    "mode, count",
+    [("text", 1), ("first-last-frame", 0), ("first-last-frame", 3), ("reference", 0), ("x", 0)],
+)
+def test_mode_and_reference_count_mismatches_are_refused_before_any_request(mode, count):
+    transport = FakeTransport()
+    uploads = [generation.Upload(f"r{i}.png", "image/png", PNG) for i in range(count)]
+
+    error = error_of(
+        make_client(transport).video_create,
+        "p",
+        6,
+        approved_cost_usd=1.5,
+        mode=mode,
+        references=uploads,
+    )
+
+    assert error.category == "usage"
+    assert transport.calls == []
+
+
+def test_upload_loader_accepts_only_bounded_nonempty_local_images(tmp_path, monkeypatch):
+    assert error_of(generation.load_uploads, [write_image(tmp_path, "a.txt")]).category == "usage"
+    assert error_of(generation.load_uploads, [str(tmp_path / "missing.png")]).category == "usage"
+    assert error_of(generation.load_uploads, [write_image(tmp_path, "e.png", b"")]).category == (
+        "usage"
+    )
+    monkeypatch.setattr(generation, "MAX_UPLOAD_BYTES", 8)
+    assert error_of(generation.load_uploads, [write_image(tmp_path, "big.png")]).category == "usage"
+    monkeypatch.setattr(generation, "MAX_UPLOAD_FILES", 1)
+    two = [write_image(tmp_path, "1.png", b"x"), write_image(tmp_path, "2.png", b"y")]
+    assert error_of(generation.load_uploads, two).category == "usage"
+
+
+def test_create_timeout_reports_a_possibly_billed_job_and_is_never_retried():
+    transport = FakeTransport()
+    transport.add_prices()
+    transport.add("POST", VIDEOS, exception=TimeoutError("synthetic"))
+
+    error = error_of(make_client(transport).video_create, "p", 6, approved_cost_usd=1.5)
+
+    assert error.category == "timeout"
+    assert "may have been accepted and billed" in error.message
+    assert error.as_dict()["retry_attempted"] is False
+    assert transport.methods().count(("POST", VIDEOS)) == 1
+
+
+@pytest.mark.parametrize(
+    "status, category",
+    [(400, "invalid_request"), (401, "authentication"), (403, "permission"), (500, "server")],
+)
+def test_create_failures_are_classified_redacted_and_not_retried(status, category):
+    transport = FakeTransport()
+    transport.add_prices()
+    body = {"error": {"message": f"rejected Bearer {KEY} api_key=another-secret"}}
+    transport.add_json("POST", VIDEOS, body, status=status)
+
+    error = error_of(make_client(transport).video_create, "p", 6, approved_cost_usd=1.5)
+
+    assert (error.category, error.http_status) == (category, status)
+    assert KEY not in error.message and "another-secret" not in error.message
+    assert len(transport.calls) == 2
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [[], {"object": "list"}, {"object": "video", "id": "ok"}, video_object(id="bad/../id")],
+)
+def test_malformed_video_objects_are_rejected(payload):
+    transport = FakeTransport()
+    transport.add_json("GET", f"{VIDEOS}/video_synthetic-1", payload)
+
+    assert error_of(make_client(transport).video_status, "video_synthetic-1").category == "response"
+
+
+@pytest.mark.parametrize("video_id", ["", "a/b", "a?b", "a b", "../x", "a#b", None])
+def test_unsafe_video_ids_never_reach_the_network(video_id):
+    transport = FakeTransport()
+    client = make_client(transport)
+
+    assert error_of(client.video_status, video_id).category == "usage"
+    assert error_of(client.video_download, video_id, "unused.mp4", max_bytes=10).category == "usage"
+    assert transport.calls == []
+
+
+def test_wait_polls_status_until_completed_without_creating_anything():
+    transport = FakeTransport()
+    url = f"{VIDEOS}/video_synthetic-1"
+    transport.add_json("GET", url, video_object("queued"))
+    transport.add_json("GET", url, video_object("in_progress", progress=40))
+    transport.add_json("GET", url, video_object("completed", expires_at=1700003600))
+    sleeps = []
+
+    result = make_client(transport, sleep=sleeps.append, clock=lambda: 0.0).video_wait(
+        "video_synthetic-1", interval=15, max_wait=600
+    )
+
+    assert transport.methods() == [("GET", url)] * 3
+    assert sleeps == [15, 15]
+    assert result["status"] == "completed" and result["ok"] is True
+    assert result["timed_out"] is False and result["polls"] == 3
+    assert result["expires_at"] == 1700003600
+
+
+def test_wait_stops_at_the_time_bound_and_reports_a_failed_job_as_not_ok():
+    transport = FakeTransport()
+    url = f"{VIDEOS}/video_synthetic-1"
+    transport.add_json("GET", url, video_object("in_progress"))
+    transport.add_json("GET", url, video_object("failed", error={"message": f"bad {KEY}"}))
+    ticks = iter([0.0, 100.0, 0.0, 0.0])
+    client = make_client(transport, sleep=lambda _: None, clock=lambda: next(ticks))
+
+    timed_out = client.video_wait("video_synthetic-1", interval=15, max_wait=60)
+    failed = client.video_wait("video_synthetic-1", interval=15, max_wait=60)
+
+    assert timed_out["timed_out"] is True and timed_out["ok"] is False
+    assert failed["status"] == "failed" and failed["ok"] is False
+    assert failed["error"] == {"message": "bad [REDACTED]"}
+    assert error_of(client.video_wait, "video_synthetic-1", interval=1, max_wait=60)
+
+
+def test_download_writes_a_new_file_and_reports_its_hash(tmp_path):
+    import hashlib
+
+    content = b"\x00\x00\x00\x18ftypmp42" + b"synthetic-video" * 9000
+    transport = FakeTransport()
+    url = f"{VIDEOS}/video_synthetic-1/content"
+    transport.add("GET", url, content, headers={"Content-Type": "video/mp4"})
+    output = tmp_path / "clip.mp4"
+
+    result = make_client(transport).video_download(
+        "video_synthetic-1", str(output), max_bytes=10**6
+    )
+
+    assert output.read_bytes() == content
+    assert result["bytes"] == len(content)
+    assert result["sha256"] == hashlib.sha256(content).hexdigest()
+    assert result["looks_like_mp4"] is True and result["content_type"] == "video/mp4"
+
+
+def test_download_never_overwrites_and_leaves_no_partial_file(tmp_path):
+    transport = FakeTransport()
+    url = f"{VIDEOS}/video_synthetic-1/content"
+    existing = tmp_path / "existing.mp4"
+    existing.write_bytes(b"keep")
+    client = make_client(transport)
+
+    transport.add("GET", url, b"new")
+    refused = error_of(client.video_download, "video_synthetic-1", str(existing), max_bytes=10)
+    assert refused.category == "usage"
+    assert existing.read_bytes() == b"keep"
+
+    transport.add("GET", url, b"x" * 100)
+    too_large = tmp_path / "large.mp4"
+    error = error_of(client.video_download, "video_synthetic-1", str(too_large), max_bytes=10)
+    assert error.category == "response"
+    assert not too_large.exists()
+
+    transport.add_json("GET", url, {"error": {"message": "expired"}}, status=404)
+    missing = tmp_path / "missing.mp4"
+    error = error_of(client.video_download, "video_synthetic-1", str(missing), max_bytes=10)
+    assert (error.category, error.http_status) == ("not_found", 404)
+    assert not missing.exists()
+
+
+# --- images ---------------------------------------------------------------
+
+
+def image_payload(*contents):
+    data = [{"b64_json": base64.b64encode(content).decode()} for content in contents]
+    return {"created": 1, "data": data, "usage": {"input_tokens": 3, "output_tokens": 5}}
+
+
+def test_image_generation_needs_approval_before_any_request(tmp_path):
+    transport = FakeTransport()
+
+    error = error_of(make_client(transport).image_generate, "p", str(tmp_path))
+
+    assert error.category == "approval_required"
+    assert transport.calls == []
+
+
+def test_image_generation_posts_json_and_writes_decoded_files_without_echoing_them(tmp_path):
+    import hashlib
+
+    url = f"{BASE}/images/generations"
+    transport = FakeTransport()
+    transport.add_json("POST", url, image_payload(PNG, JPEG))
+
+    result = make_client(transport).image_generate(
+        "a synthetic prompt", str(tmp_path), approve_billable=True, count=2, size="1024x1024"
+    )
+
+    request = transport.calls[0][0]
+    assert request.get_header("Content-type") == "application/json"
+    assert json.loads(request.data) == {
+        "model": "minimaxai/minimax-h3-image-tee",
+        "prompt": "a synthetic prompt",
+        "n": 2,
+        "size": "1024x1024",
+    }
+    assert (tmp_path / "image-0.png").read_bytes() == PNG
+    assert (tmp_path / "image-1.jpg").read_bytes() == JPEG
+    assert [image["format"] for image in result["images"]] == ["png", "jpg"]
+    assert result["images"][0]["sha256"] == hashlib.sha256(PNG).hexdigest()
+    assert result["usage"] == {"input_tokens": 3, "output_tokens": 5}
+    assert "b64_json" not in json.dumps(result)
+    assert len(transport.calls) == 1
+
+
+def test_image_edit_sends_one_image_file_part_per_input(tmp_path):
+    url = f"{BASE}/images/edits"
+    transport = FakeTransport()
+    transport.add_json("POST", url, image_payload(PNG))
+    paths = [write_image(tmp_path, "in-a.png"), write_image(tmp_path, "in-b.jpg", JPEG)]
+    out = tmp_path / "out"
+    out.mkdir()
+
+    result = make_client(transport).image_edit(
+        "make it synthetic", generation.load_uploads(paths), str(out), approve_billable=True
+    )
+
+    parts = multipart_parts(transport.calls[0][0])
+    assert parts[:3] == [
+        ("model", None, b"minimaxai/minimax-h3-image-tee"),
+        ("prompt", None, b"make it synthetic"),
+        ("n", None, b"1"),
+    ]
+    assert [(name, content) for name, filename, content in parts if filename] == [
+        ("image", PNG),
+        ("image", JPEG),
+    ]
+    assert (out / "edit-0.png").read_bytes() == PNG
+    assert result["image_count"] == 1
+    assert error_of(
+        make_client(transport).image_edit, "p", [], str(out), approve_billable=True
+    ).category == ("usage")
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"data": []},
+        {"data": [{"url": "https://example.invalid/image.png"}]},
+        {"data": [{"b64_json": "not base64!"}]},
+        {"data": [{"b64_json": base64.b64encode(b"GIF89a-synthetic").decode()}]},
+    ],
+)
+def test_unusable_image_responses_are_rejected_and_write_nothing(tmp_path, payload):
+    transport = FakeTransport()
+    transport.add_json("POST", f"{BASE}/images/generations", payload)
+
+    error = error_of(
+        make_client(transport).image_generate, "p", str(tmp_path), approve_billable=True
+    )
+
+    assert error.category == "response"
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_image_response_is_bounded_and_existing_files_are_never_overwritten(tmp_path):
+    url = f"{BASE}/images/generations"
+    transport = FakeTransport()
+    transport.add_json("POST", url, image_payload(PNG))
+    client = make_client(transport)
+
+    error = error_of(
+        client.image_generate, "p", str(tmp_path), approve_billable=True, max_response_bytes=16
+    )
+    assert error.category == "response" and "size bound" in error.message
+
+    (tmp_path / "image-0.png").write_bytes(b"keep")
+    transport.add_json("POST", url, image_payload(PNG))
+    error = error_of(client.image_generate, "p", str(tmp_path), approve_billable=True)
+    assert error.category == "usage"
+    assert (tmp_path / "image-0.png").read_bytes() == b"keep"
+
+
+@pytest.mark.parametrize(
+    "options", [{"count": 0}, {"count": 9}, {"count": True}, {"size": "big"}, {"size": "0x10"}]
+)
+def test_image_arguments_are_validated_before_any_request(tmp_path, options):
+    transport = FakeTransport()
+    client = make_client(transport)
+
+    error = error_of(client.image_generate, "p", str(tmp_path), approve_billable=True, **options)
+    assert error.category == "usage"
+    missing = error_of(client.image_generate, "p", str(tmp_path / "no"), approve_billable=True)
+    assert missing.category == "usage"
+    assert error_of(client.image_generate, " ", str(tmp_path), approve_billable=True)
+    assert transport.calls == []
+
+
+# --- decisions --------------------------------------------------------------
+
+SYSTEMONE_BODY = {
+    "state": "A synthetic customer message.",
+    "questions": {
+        "refund": {"type": "noul", "instructions": "Is this a refund request?"},
+        "urgency": {"type": "choice", "criteria": {"low": None, "high": None}},
+        "mood": {"type": "score", "criteria": ["calm", "angry"]},
+    },
+}
+DECISIONS_BODY = {
+    "input": "A synthetic customer message.",
+    "questions": [
+        {"type": "predicate", "name": "refund", "instructions": "Is this a refund request?"},
+        {
+            "type": "choice",
+            "name": "urgency",
+            "instructions": "How urgent?",
+            "choices": [{"value": "low"}, {"value": "high"}],
+        },
+        {
+            "type": "score",
+            "name": "mood",
+            "instructions": "How angry?",
+            "levels": [{"label": "calm"}, {"label": "angry"}],
+        },
+    ],
+}
+SYSTEMONE_ANSWERS = {
+    "refund": {"type": "noul", "noul": 0.91},
+    "urgency": {
+        "type": "choice",
+        "choice": "high",
+        "confidence": 0.8,
+        "probabilities": {"low": 0.1, "high": 0.9},
+    },
+    "mood": {
+        "type": "score",
+        "score": 0.7,
+        "confidence": 0.6,
+        "legend": {"0": "calm", "1": "angry"},
+        "probabilities": {"0": 0.3, "1": 0.7},
+    },
+}
+
+
+def test_systemone_request_pins_the_model_and_returns_answers_usage_and_coverage():
+    url = f"{BASE}/systemone"
+    transport = FakeTransport()
+    reply = {
+        "model": "synthetic-model-name",
+        "answers": SYSTEMONE_ANSWERS,
+        "usage": {"input_tokens": 153, "output_tokens": 0},
+    }
+    transport.add_json("POST", url, reply, headers={"x-litellm-call-id": "call-9"})
+
+    result = make_client(transport).decide("systemone", SYSTEMONE_BODY, approve_billable=True)
+
+    request = transport.calls[0][0]
+    assert request.get_header("Authorization") == f"Bearer {KEY}"
+    assert json.loads(request.data) == {**SYSTEMONE_BODY, "model": "decisionmodels/reax-1.4-tee"}
+    assert result["answers"] == SYSTEMONE_ANSWERS
+    assert result["answers"]["mood"]["legend"] == {"0": "calm", "1": "angry"}
+    assert result["usage"] == {"input_tokens": 153, "output_tokens": 0}
+    assert result["coverage"] is None and result["partial_coverage"] is False
+    assert (result["question_count"], result["answer_count"]) == (3, 3)
+    assert len(transport.calls) == 1
+
+
+def test_decisions_route_returns_ordered_answers_and_flags_partial_coverage():
+    url = f"{BASE}/decisions"
+    answers = [
+        {"type": "predicate", "name": "refund", "probability": 0.91},
+        {"type": "choice", "name": "urgency", "choice": "high", "probabilities": []},
+        {"type": "score", "name": "mood", "score": 0.7, "probabilities": []},
+    ]
+    transport = FakeTransport()
+    transport.add_json("POST", url, {"answers": answers, "coverage": "partial"})
+
+    result = make_client(transport).decide("decisions", DECISIONS_BODY, approve_billable=True)
+
+    assert json.loads(transport.calls[0][0].data)["model"] == "decisionmodels/reax-1.4-tee"
+    assert result["answers"] == answers
+    assert result["coverage"] == "partial" and result["partial_coverage"] is True
+    assert result["usage"] == {"input_tokens": None, "output_tokens": None}
+
+
+def test_decision_requests_need_approval_before_any_request():
+    transport = FakeTransport()
+
+    error = error_of(make_client(transport).decide, "systemone", SYSTEMONE_BODY)
+
+    assert error.category == "approval_required"
+    assert transport.calls == []
+
+
+@pytest.mark.parametrize(
+    "route, body",
+    [
+        ("systemone", {**SYSTEMONE_BODY, "images": ["data:image/png;base64,AAAA"]}),
+        ("systemone", {**SYSTEMONE_BODY, "assets": {"a": {"format": "png", "data_base64": "AA"}}}),
+        ("decisions", {**DECISIONS_BODY, "audio": ["data:audio/wav;base64,AAAA"]}),
+        ("decisions", {**DECISIONS_BODY, "videos": ["data:video/mp4;base64,AAAA"]}),
+        ("systemone", {**SYSTEMONE_BODY, "questions": {"b": {"type": "box", "instructions": "x"}}}),
+        ("decisions", {**DECISIONS_BODY, "questions": [{"type": "box", "instructions": "x"}]}),
+        ("decisions", {**DECISIONS_BODY, "questions": [{"type": "noul", "instructions": "x"}]}),
+        ("systemone", {**SYSTEMONE_BODY, "questions": DECISIONS_BODY["questions"]}),
+        ("decisions", {**DECISIONS_BODY, "questions": SYSTEMONE_BODY["questions"]}),
+        (
+            "decisions",
+            {
+                **DECISIONS_BODY,
+                "input": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "input_image", "image_url": "https://x.invalid/a.png"}
+                        ],
+                    }
+                ],
+            },
+        ),
+        ("systemone", {**SYSTEMONE_BODY, "state": ""}),
+        ("systemone", {"questions": SYSTEMONE_BODY["questions"]}),
+        ("systemone", {**SYSTEMONE_BODY, "questions": {}}),
+        ("systemone", {**SYSTEMONE_BODY, "model": "another/model"}),
+        ("systemone", []),
+        ("extraction", SYSTEMONE_BODY),
+    ],
+)
+def test_non_text_or_malformed_decision_requests_are_refused_before_any_request(route, body):
+    transport = FakeTransport()
+
+    error = error_of(make_client(transport).decide, route, body, approve_billable=True)
+
+    assert error.category == "usage"
+    assert transport.calls == []
+
+
+@pytest.mark.parametrize(
+    "route, payload",
+    [
+        ("systemone", {"answers": {}}),
+        ("systemone", {"answers": []}),
+        ("decisions", {"answers": {"a": {}}}),
+        ("decisions", {}),
+    ],
+)
+def test_decision_responses_without_answers_in_the_route_shape_are_rejected(route, payload):
+    body = SYSTEMONE_BODY if route == "systemone" else DECISIONS_BODY
+    transport = FakeTransport()
+    transport.add_json("POST", f"{BASE}/{route}", payload)
+
+    error = error_of(make_client(transport).decide, route, body, approve_billable=True)
+
+    assert error.category == "response"
+
+
+# --- configuration and CLI --------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "https://example.invalid/v1",
+        "http://llm.kubetee.ai/v1",
+        "https://llm.kubetee.ai/v1/v1",
+        "https://user:pass@llm.kubetee.ai/v1",
+        "https://llm.kubetee.ai/v1?x=1",
+        "https://llm.kubetee.ai",
+    ],
+)
+def test_nonofficial_bases_fail_closed_and_custom_bases_must_be_loopback(base_url):
+    assert error_of(make_client, FakeTransport(), base_url=base_url).category == "configuration"
+    if "example.invalid" in base_url:
+        error = error_of(make_client, FakeTransport(), base_url=base_url, allow_custom_base=True)
+        assert "loopback" in error.message
+    client = make_client(
+        FakeTransport(), base_url="http://127.0.0.1:4000/v1", allow_custom_base=True
+    )
+    assert client.base_url == "http://127.0.0.1:4000/v1"
+
+
+@pytest.mark.parametrize("key", ["", " padded ", "sk-1234", "<your key>", "bad\nkey"])
+def test_placeholder_or_malformed_keys_are_rejected(key):
+    assert error_of(make_client, FakeTransport(), key=key).category == "configuration"
+
+
+def run_cli(argv, transport, environ=None):
+    output = io.StringIO()
+    code = generation.main(
+        argv,
+        environ={"KUBETEE_API_KEY": KEY} if environ is None else environ,
+        transport=transport,
+        stdout=output,
+    )
+    lines = output.getvalue().splitlines()
+    assert len(lines) == 1
+    assert KEY not in output.getvalue()
+    return code, json.loads(lines[0])
+
+
+def test_cli_quote_then_create_wait_and_download(tmp_path):
+    transport = FakeTransport()
+    transport.add_prices()
+    transport.add_prices()
+    transport.add_json("POST", VIDEOS, video_object())
+    transport.add_json("GET", f"{VIDEOS}/video_synthetic-1", video_object("completed"))
+    transport.add("GET", f"{VIDEOS}/video_synthetic-1/content", b"\x00\x00\x00\x18ftypmp42")
+    reference = write_image(tmp_path, "first.png")
+
+    code, quote = run_cli(["video-quote", "--seconds", "6"], transport, environ={})
+    assert (code, quote["estimated_cost_usd"]) == (0, 1.5)
+    create = [
+        "video-create",
+        "--seconds",
+        "6",
+        "--prompt",
+        "p",
+        "--approved-cost-usd",
+        "1.5",
+        "--mode",
+        "first-last-frame",
+        "--reference",
+        reference,
+    ]
+    code, created = run_cli(create, transport)
+    assert (code, created["video_id"]) == (0, "video_synthetic-1")
+    code, waited = run_cli(["video-wait", "--id", "video_synthetic-1"], transport)
+    assert (code, waited["status"]) == (0, "completed")
+    output = tmp_path / "clip.mp4"
+    code, saved = run_cli(
+        ["video-download", "--id", "video_synthetic-1", "--output", str(output)], transport
+    )
+    assert (code, saved["bytes"]) == (0, 12)
+    assert transport.methods().count(("POST", VIDEOS)) == 1
+
+
+def test_cli_refusals_exit_2_with_one_json_object_and_no_billable_request(tmp_path):
+    transport = FakeTransport()
+    transport.add_prices()
+    request_file = tmp_path / "request.json"
+    request_file.write_text(json.dumps(SYSTEMONE_BODY), encoding="utf-8")
+
+    code, result = run_cli(["video-create", "--seconds", "6", "--prompt", "p"], transport)
+    assert (code, result["error"]["category"]) == (2, "approval_required")
+    code, result = run_cli(["video-create", "--seconds", "2", "--prompt", "p"], transport)
+    assert (code, result["error"]["category"]) == (2, "usage")
+    decide = ["decide", "--route", "systemone", "--request-file", str(request_file)]
+    code, result = run_cli(decide, transport)
+    assert (code, result["error"]["category"]) == (2, "approval_required")
+    code, result = run_cli(
+        ["image-generate", "--prompt", "p", "--output-dir", str(tmp_path)], transport
+    )
+    assert (code, result["error"]["category"]) == (2, "approval_required")
+    code, result = run_cli(["video-status", "--id", "video_synthetic-1"], transport, environ={})
+    assert (code, result["error"]["category"]) == (2, "configuration")
+    code, result = run_cli(["models"], transport)
+    assert (code, result["error"]["category"]) == (2, "usage")
+    assert transport.methods() == [("GET", PRICING)]
+
+
+def test_cli_decide_and_price_kinds(tmp_path):
+    transport = FakeTransport()
+    for _ in range(3):
+        transport.add_prices()
+    transport.add_json("POST", f"{BASE}/systemone", {"answers": SYSTEMONE_ANSWERS})
+    request_file = tmp_path / "request.json"
+    request_file.write_text(json.dumps(SYSTEMONE_BODY), encoding="utf-8")
+
+    assert run_cli(["price", "--kind", "video"], transport)[1]["usd_per_second"] == 0.25
+    assert run_cli(["price", "--kind", "image"], transport)[1]["usd_per_image"] == 0.5
+    assert run_cli(["price", "--kind", "decision"], transport)[1]["usd_per_input_token"] == 0.001
+    decide = ["decide", "--approve-billable", "--route", "systemone", "--request-file"]
+    code, result = run_cli([*decide, str(request_file)], transport)
+    assert (code, result["answer_count"]) == (0, 3)
+    request_file.write_text('{"state": "x", "state": "y"}', encoding="utf-8")
+    code, result = run_cli([*decide, str(request_file)], transport)
+    assert (code, result["error"]["category"]) == (2, "usage")
+
+
+# --- packages and documents -------------------------------------------------
+
+
+def test_client_source_is_standard_library_only_without_shell_or_admin_routes():
+    source = (REPO_ROOT / "shared" / "kubetee_generation_client.py").read_text(encoding="utf-8")
+
+    assert "subprocess" not in source and "os.system" not in source
+    for route in ("/model/", "/key/", "/user/", "/team/", "/model_group/"):
+        assert route not in source
+    assert "TLSVersion.TLSv1_3" in source
+    assert set(re.findall(r"[a-z0-9-]+/[a-z0-9.-]+-tee", source)) == set(SKILLS.values())
+    assert not re.search(r"\$\s?\d", source)
+
+
+@pytest.mark.parametrize("name", SKILLS)
+def test_packaged_client_is_an_exact_copy_and_the_skill_packages_reproducibly(tmp_path, name):
+    canonical = (REPO_ROOT / "shared" / "kubetee_generation_client.py").read_bytes()
+    packaged = REPO_ROOT / "skills" / name / "scripts" / "kubetee_generation.py"
+
+    assert packaged.read_bytes() == canonical
+    assert [skill.name for skill in validate_repository(REPO_ROOT, name)] == [name]
+    first = package_skills(REPO_ROOT, tmp_path / "first", name)[0]
+    second = package_skills(REPO_ROOT, tmp_path / "second", name)[0]
+    assert first.path.read_bytes() == second.path.read_bytes()
+    with zipfile.ZipFile(first.path) as archive:
+        assert archive.namelist() == ["SKILL.md", "scripts/kubetee_generation.py"]
+        assert archive.read("scripts/kubetee_generation.py") == canonical
+
+
+@pytest.mark.parametrize("name", SKILLS)
+def test_skill_documents_follow_the_client_package_contract(name):
+    import yaml
+
+    document = (REPO_ROOT / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
+    frontmatter = yaml.safe_load(document.split("---", 2)[1])
+
+    assert len(document.splitlines()) < 150
+    assert frontmatter["name"] == name
+    assert frontmatter["license"] == "MIT"
+    assert frontmatter["compatibility"]
+    assert frontmatter["metadata"] == {"author": "KubeTEE-AI", "version": "0.1.0"}
+    assert frontmatter["allowed-tools"] == "Read, Glob, Grep"
+    assert [grant.split(":", 1)[0] for grant in frontmatter["permissions"]][:2] == [
+        "environment",
+        "network",
+    ]
+    assert "KUBETEE_API_KEY" in document
+    assert "scripts/kubetee_generation.py" in document
+    assert "https://llm.kubetee.ai/gamma/pricing.json" in document
+    assert "Never quote a price from memory" in document
+    assert "explicit yes" in document
+    assert "kubetee-attestation-verification" in document
+    assert "Custom HTTP and HTTPS bases are restricted to loopback hosts" in document
+    # Public files: no hard-coded price, no other model, no other host.
+    assert not re.search(r"\$\s?\d|\d\s?(USD|usd)\b|\bcents?\b", document)
+    assert set(re.findall(r"[a-z0-9-]+/[a-z0-9.-]+-tee\b", document)) == {SKILLS[name]}
+    hosts = set(re.findall(r"https?://([A-Za-z0-9.-]+)", document))
+    assert hosts <= {"llm.kubetee.ai"}
+    for route in ("/model/info", "/model_group/info", "/v1/v1", "/public/v1/model_hub"):
+        assert route not in document
+
+
+def test_video_document_states_the_cost_gate_and_the_api_facts():
+    document = (REPO_ROOT / "skills" / "kubetee-video-generation" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+
+    for fact in (
+        "billed per second of output",
+        "Durations under 4 seconds are not supported",
+        "`estimated_cost_usd`, and wait for an explicit yes",
+        "`GET /v1/videos` (listing jobs) returns 404",
+        "`GET /v1/videos/{id}/content`",
+        "`input_references` file part",
+        "never create it a second time",
+    ):
+        assert fact in document
+
+
+def test_image_and_decision_documents_state_their_response_facts():
+    image = (REPO_ROOT / "skills" / "kubetee-image-generation" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    decisions = (REPO_ROOT / "skills" / "kubetee-decisions" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+
+    for fact in ("billed per image", "`POST /v1/images/generations`", "`POST /v1/images/edits`"):
+        assert fact in image
+    assert "tens of megabytes" in image and "Do not print, paste, or load" in image
+    for fact in ("`POST /v1/systemone`", "`POST /v1/decisions`", "text only", "`legend`"):
+        assert fact in decisions
+    assert "`partial_coverage: true`" in decisions and "still billed" in decisions
+
+
+@pytest.mark.parametrize("name", SKILLS)
+def test_compatibility_matrix_and_readme_list_each_new_skill(name):
+    compatibility = (REPO_ROOT / "docs" / "COMPATIBILITY.md").read_text(encoding="utf-8")
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+
+    assert f"| `{name}` | 0.1.0 |" in compatibility
+    assert f"| `{name}` |" in readme
