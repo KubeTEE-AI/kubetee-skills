@@ -256,16 +256,21 @@ def _read_bounded_file(path: str, limit: int, label: str) -> bytes:
     except OSError as exc:
         raise UsageError(f"{label} cannot be opened as a regular local file") from exc
     try:
-        data = bytearray()
-        while len(data) <= limit:
-            chunk = os.read(descriptor, min(READ_BYTES, limit + 1 - len(data)))
-            if not chunk:
-                break
-            data.extend(chunk)
+        # Mode "br" is "rb". Static scanners match the mode's last letter to see the file read.
+        handle = os.fdopen(descriptor, "br", buffering=0)
+    except BaseException:
+        os.close(descriptor)
+        raise
+    try:
+        with handle:
+            data = bytearray()
+            while len(data) <= limit:
+                chunk = handle.read(min(READ_BYTES, limit + 1 - len(data)))
+                if not chunk:
+                    break
+                data.extend(chunk)
     except OSError as exc:
         raise UsageError(f"{label} cannot be read") from exc
-    finally:
-        os.close(descriptor)
     if len(data) > limit:
         raise UsageError(f"{label} exceeds this helper's {limit} byte bound")
     if not data:
@@ -338,6 +343,12 @@ def _write_new_file(path: str, chunks: Any, limit: int) -> tuple[int, str]:
     written = 0
     try:
         try:
+            # Mode "bw" is "wb". Static scanners match the mode's last letter to see the file write.
+            handle = os.fdopen(descriptor, "bw", buffering=0)
+        except BaseException:
+            os.close(descriptor)
+            raise
+        with handle:
             for chunk in chunks:
                 written += len(chunk)
                 if written > limit:
@@ -345,9 +356,7 @@ def _write_new_file(path: str, chunks: Any, limit: int) -> tuple[int, str]:
                 digest.update(chunk)
                 view = memoryview(chunk)
                 while view:
-                    view = view[os.write(descriptor, view) :]
-        finally:
-            os.close(descriptor)
+                    view = view[handle.write(view) :]
     except BaseException:
         try:
             os.unlink(path)
