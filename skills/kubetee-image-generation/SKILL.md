@@ -5,18 +5,20 @@ license: MIT
 compatibility: Python 3.10+ with TLS 1.3; KubeTEE OpenAI-compatible client gateway
 metadata:
   author: KubeTEE-AI
-  version: "0.1.0"
+  version: "0.1.1"
 allowed-tools: Read, Glob, Grep
 permissions:
   - "environment: KUBETEE_API_KEY and KUBETEE_BASE_URL"
   - "network: public KubeTEE HTTPS; custom destinations require explicit opt-in"
-  - "file_read: caller-selected input images"
-  - "file_write: new image files in one caller-selected directory"
+  - "file_read: caller-selected input files (reference or input images, a JSON request file)"
+  - "file_write: caller-selected new output files (one video file, image files in one directory)"
 ---
 
 # KubeTEE Image Generation
 
 Generate or edit images with model `minimaxai/minimax-h3-image-tee` through `https://llm.kubetee.ai/v1`, using the OpenAI-style images API. The packaged standard-library client sends one explicitly approved request, decodes the images to files, and never resubmits.
+
+The bundled client is the same file in the video, image and decision skills, which is why every one of them declares the same file permissions. This skill uses only its `price`, `image-generate` and `image-edit` commands: it reads the input images you name and writes new image files in the directory you name.
 
 ## Prerequisites
 
@@ -55,9 +57,9 @@ Run commands from this skill directory. Each command prints one compact JSON obj
      --prompt "Make the sky stormy" --image INPUT_IMAGE --output-dir OUTPUT_DIR
    ```
 
-   The request is `POST /v1/images/edits` as multipart form data: fields `model`, `prompt`, `n`, and one `image` file part per input. Inputs are local PNG, JPEG or WebP files.
+   The request is `POST /v1/images/edits` as multipart form data: fields `model`, `prompt`, `n`, and one `image` file part per input. Inputs are local PNG, JPEG or WebP files. Each must be a regular file whose content matches its extension; anything else is refused before the request.
 
-3. Read the result. Each entry in `images` has the `path` written, `format`, `bytes` and `sha256`. Files are named from `--prefix` (default `image` or `edit`), the image's index and the extension of the decoded format, `png` or `jpg`, and are never overwritten: an existing name is an error raised after the image was billed, so use an empty directory or a new prefix.
+3. Read the result. Each entry in `images` has the `path` written, `format`, `bytes` and `sha256`. Files are named from `--prefix` (default `image` or `edit`), the image's index and the extension of the decoded format, `png` or `jpg`, and are never overwritten. Before sending, the client checks that no name it could write (either extension, for every requested image) exists in the directory, and refuses the request if one does: use an empty directory or a new prefix.
 
 ## Large responses
 

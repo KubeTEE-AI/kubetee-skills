@@ -5,18 +5,20 @@ license: MIT
 compatibility: Python 3.10+ with TLS 1.3; KubeTEE OpenAI-compatible client gateway
 metadata:
   author: KubeTEE-AI
-  version: "0.1.0"
+  version: "0.1.1"
 allowed-tools: Read, Glob, Grep
 permissions:
   - "environment: KUBETEE_API_KEY and KUBETEE_BASE_URL"
   - "network: public KubeTEE HTTPS; custom destinations require explicit opt-in"
-  - "file_read: caller-selected reference images"
-  - "file_write: one caller-selected new video file"
+  - "file_read: caller-selected input files (reference or input images, a JSON request file)"
+  - "file_write: caller-selected new output files (one video file, image files in one directory)"
 ---
 
 # KubeTEE Video Generation
 
 Create a video with model `minimaxai/minimax-h3-tee` through `https://llm.kubetee.ai/v1`, using the OpenAI-style videos API: create a job, poll it, download the result. Every video has a generated soundtrack. The packaged standard-library client submits a job only after the user has approved its current cost, and never resubmits.
+
+The bundled client is the same file in the video, image and decision skills, which is why every one of them declares the same file permissions. This skill uses only its `video-*` commands: it reads the reference images you name and writes the one video file you name.
 
 ## Prerequisites
 
@@ -59,7 +61,7 @@ Run commands from this skill directory. Each command prints one compact JSON obj
    | Text to video | `--aspect-ratio W:H` (required) | `POST /v1/videos`, multipart fields `model`, `prompt`, `seconds`, `aspect_ratio` |
    | Reference images | `--reference a.png [--reference b.jpg ...]` | the same, plus one `input_references` file part per image, in the order given |
 
-   For text to video `--aspect-ratio` is required, for example `16:9` or `1:1`: without it the service accepts and charges the job and then rejects it, so the client refuses to submit. Ask the user which ratio they want; do not pick one silently. Optional: `--size WIDTHxHEIGHT`. Reference files are local PNG, JPEG or WebP images and are uploaded as file parts, never as paths or URLs. A reference the service cannot use is answered with 400 and a `param` that names the rejected file part by its position, counted from 0.
+   For text to video `--aspect-ratio` is required, for example `16:9` or `1:1`: without it the service accepts and charges the job and then rejects it, so the client refuses to submit. Ask the user which ratio they want; do not pick one silently. Optional: `--size WIDTHxHEIGHT`. Reference files are local PNG, JPEG or WebP images and are uploaded as file parts, never as paths or URLs. Each must be a regular file whose content matches its extension; anything else is refused before the request. Video and audio references are not sent by this client. A reference the service cannot use is answered with 400 and a `param` that names the rejected file part by its position, counted from 0.
 
    The create answer has `status: queued`, `seconds` as text, and `size` (null when the service did not report one).
 
@@ -83,8 +85,9 @@ Run commands from this skill directory. Each command prints one compact JSON obj
 
 - `GET /v1/videos` (listing jobs) returns 404. Keep the `video_id`; there is no way to look it up later.
 - A 404 on status or download means an unknown or expired ID, not a retry signal.
+- An `invalid_request` error on `video-status` or `video-wait` means the status request itself was rejected. First check that the ID is exact and complete: a mistyped or cut-off ID gives the same error. It charged nothing and does not show that the job failed, so never create a new job because of it.
 - A timeout or transport error after `video-create` leaves the outcome unknown: the job may exist and be billed. Report it; do not submit again without a new approval.
-- A `failed` job carries a sanitized message in `error`. `rejected_after_acceptance: true` means the service answered the status request with an error in place of the job; show the message to the user. The job was charged when it was accepted, so correct the request and get a new approval before creating another. Whether a failed job is refunded is decided by the service; check the account's spend instead of assuming.
+- A `failed` job carries a sanitized message in `error`. `rejected_after_acceptance: true` is reported only when the service resolved the ID and returned the job's own error in place of the job; show the message to the user. The job was charged when it was accepted, so correct the request and get a new approval before creating another. Whether a failed job is refunded is decided by the service; check the account's spend instead of assuming.
 - Do not use backend, pod, model-management, or gateway-administration routes.
 
 ## Controlled development only

@@ -5,13 +5,13 @@ license: MIT
 compatibility: Python 3.10+ with TLS 1.3; KubeTEE OpenAI-compatible client gateway
 metadata:
   author: KubeTEE-AI
-  version: "0.1.0"
+  version: "0.1.1"
 allowed-tools: Read, Glob, Grep
 permissions:
   - "environment: KUBETEE_API_KEY and KUBETEE_BASE_URL"
   - "network: public KubeTEE HTTPS; custom destinations require explicit opt-in"
-  - "file_read: one caller-selected JSON request file"
-  - "file_write: none by decide; the bundled client's image and video commands create new files"
+  - "file_read: caller-selected input files (reference or input images, a JSON request file)"
+  - "file_write: caller-selected new output files (one video file, image files in one directory)"
 ---
 
 # KubeTEE Decisions
@@ -19,6 +19,8 @@ permissions:
 Ask the decision model `decisionmodels/reax-1.4-tee` structured questions about a text through `https://llm.kubetee.ai/v1`. It answers with probabilities, not prose: yes/no, one of several choices, or a score on a scale. The packaged standard-library client sends one explicitly approved request and never resubmits.
 
 The model is text only. Images, audio, video and bounding-box questions are refused; the client rejects them before any request.
+
+The bundled client is the same file in the video, image and decision skills, which is why every one of them declares the same file permissions. This skill uses only its `price` and `decide` commands: it reads the one request file you name and writes no file.
 
 ## Prerequisites
 
@@ -38,7 +40,7 @@ The price is read from `https://llm.kubetee.ai/gamma/pricing.json` at that momen
 
 ## Write the request
 
-Put the request body in a local JSON file. The client sets `model` itself. Two routes take the same questions in two shapes; pick one.
+Put the request body in a local JSON file. The client sets `model` itself and refuses `stream`: a streamed reply would be charged but could not be read. Two routes take the same questions in two shapes; pick one.
 
 `POST /v1/systemone`: `state` is the text being judged, `questions` is an object keyed by your own names.
 
