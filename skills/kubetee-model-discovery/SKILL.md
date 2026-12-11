@@ -39,7 +39,7 @@ Run from this skill directory:
    python3 scripts/kubetee_gateway.py models --details
    ```
 
-   This makes a second `GET`, without the key, to the gateway's public catalog and adds a `models` list with one row per ID of this key: `id`, `listed`, `mode`, `max_input_tokens`, `max_output_tokens`, `input_cost_per_token` and `output_cost_per_token` (US dollars per token), each exactly as the catalog publishes it. `null` means the catalog publishes no value, not zero or unlimited; `listed: false` means the catalog has no entry for that ID. If the catalog request fails, `catalog.ok` is `false` and `model_ids` is still valid. The catalog describes the product; only `model_ids` says what this key can call.
+   This makes a second `GET`, without the key, to the gateway's public catalog and adds a `models` list with one row per ID of this key: `id`, `listed`, `mode`, `max_input_tokens`, `max_output_tokens`, `input_cost_per_token` and `output_cost_per_token` (US dollars per token), each exactly as the catalog publishes it. `null` means the catalog publishes no value, not zero or unlimited; `listed: false` means the catalog has no entry for that ID. If the catalog request fails, `ok` inside `catalog` is `false` and `model_ids` is still valid. The catalog describes the product; only `model_ids` says what this key can call.
 
    Without a key, `python3 scripts/kubetee_gateway.py catalog` prints the same fields for every model the public catalog publishes. It sends no key and does not read `KUBETEE_API_KEY`; it is not a statement about what any key can call.
 
