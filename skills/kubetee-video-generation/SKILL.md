@@ -26,7 +26,7 @@ Create a video with model `minimaxai/minimax-h3-tee` through `https://llm.kubete
 
 ## Cost comes first
 
-Video is billed per second of output, and the job is charged when it is accepted. Durations under 4 seconds are not supported; the client refuses them before any request.
+Video is billed per second of output, and a job is charged when it is accepted: a request that the service accepts and later rejects or fails is still charged. Get the request right before submitting it. Durations under 4 seconds are not supported; the client refuses them before any request.
 
 1. Read the current price and the estimate. This sends no key and submits nothing:
 
@@ -48,17 +48,18 @@ Run commands from this skill directory. Each command prints one compact JSON obj
 
    ```bash
    python3 scripts/kubetee_generation.py video-create --seconds 6 \
-     --approved-cost-usd APPROVED_USD --prompt "A drone shot over a foggy pine forest at dawn"
+     --approved-cost-usd APPROVED_USD --aspect-ratio 16:9 \
+     --prompt "A drone shot over a foggy pine forest at dawn"
    ```
 
    `APPROVED_USD` is the `estimated_cost_usd` the user said yes to. The client reads the price again and refuses to submit when the approved amount differs from the current estimate. With no published price it needs `--approve-unpublished-price` instead. Keep `video_id` from the output.
 
    | Mode | Flags | Request sent |
    |---|---|---|
-   | Text to video | none | `POST /v1/videos`, multipart fields `model`, `prompt`, `seconds` |
+   | Text to video | `--aspect-ratio W:H` (required) | `POST /v1/videos`, multipart fields `model`, `prompt`, `seconds`, `aspect_ratio` |
    | Reference images | `--reference a.png [--reference b.jpg ...]` | the same, plus one `input_references` file part per image, in the order given |
 
-   Optional: `--size WIDTHxHEIGHT` and `--aspect-ratio 16:9`. Reference files are local PNG, JPEG or WebP images and are uploaded as file parts, never as paths or URLs. A reference the service cannot use is answered with 400 and a `param` such as `body.input_references.0` naming the file.
+   For text to video `--aspect-ratio` is required, for example `16:9` or `1:1`: without it the service accepts and charges the job and then rejects it, so the client refuses to submit. Ask the user which ratio they want; do not pick one silently. Optional: `--size WIDTHxHEIGHT`. Reference files are local PNG, JPEG or WebP images and are uploaded as file parts, never as paths or URLs. A reference the service cannot use is answered with 400 and a `param` such as `body.input_references.0` naming the file.
 
    The create answer has `status: queued`, `seconds` as text, and `size` (null when the service did not report one).
 
@@ -83,7 +84,7 @@ Run commands from this skill directory. Each command prints one compact JSON obj
 - `GET /v1/videos` (listing jobs) returns 404. Keep the `video_id`; there is no way to look it up later.
 - A 404 on status or download means an unknown or expired ID, not a retry signal.
 - A timeout or transport error after `video-create` leaves the outcome unknown: the job may exist and be billed. Report it; do not submit again without a new approval.
-- A `failed` job carries a sanitized `error.message`. Whether a failed job is refunded is decided by the service; check the account's spend instead of assuming.
+- A `failed` job carries a sanitized `error.message`. `rejected_after_acceptance: true` means the service answered the status request with an error in place of the job; show the message to the user. The job was charged when it was accepted, so correct the request and get a new approval before creating another. Whether a failed job is refunded is decided by the service; check the account's spend instead of assuming.
 - Do not use backend, pod, model-management, or gateway-administration routes.
 
 ## Controlled development only

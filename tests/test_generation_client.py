@@ -202,7 +202,12 @@ def test_durations_under_four_seconds_are_refused_before_any_request(seconds):
     client = make_client(transport)
 
     assert error_of(client.video_quote, seconds).category == "usage"
-    assert error_of(client.video_create, "p", seconds, approved_cost_usd=1).category == "usage"
+    assert (
+        error_of(
+            client.video_create, "p", seconds, aspect_ratio="1:1", approved_cost_usd=1
+        ).category
+        == "usage"
+    )
     assert transport.calls == []
 
 
@@ -211,7 +216,9 @@ def test_video_create_submits_nothing_without_approval_of_the_current_estimate(a
     transport = FakeTransport()
     transport.add_prices()
 
-    error = error_of(make_client(transport).video_create, "p", 6, approved_cost_usd=approved)
+    error = error_of(
+        make_client(transport).video_create, "p", 6, aspect_ratio="1:1", approved_cost_usd=approved
+    )
 
     assert error.category == "approval_required"
     assert "1.500000 USD" in error.message
@@ -225,11 +232,11 @@ def test_video_create_with_no_published_price_needs_the_explicit_unknown_cost_fl
     transport.add_json("POST", VIDEOS, video_object())
     client = make_client(transport)
 
-    error = error_of(client.video_create, "p", 6, approved_cost_usd=1.5)
+    error = error_of(client.video_create, "p", 6, aspect_ratio="1:1", approved_cost_usd=1.5)
     assert error.category == "approval_required"
     assert transport.methods() == [("GET", PRICING)]
 
-    result = client.video_create("p", 6, approve_unpublished_price=True)
+    result = client.video_create("p", 6, aspect_ratio="1:1", approve_unpublished_price=True)
     assert result["submitted"] is True
     assert result["estimated_cost_usd"] is None
 
@@ -260,6 +267,56 @@ def test_text_to_video_is_one_multipart_create_with_exact_fields():
     assert result["call_id"] == "call-1"
     assert result["estimated_cost_usd"] == 1.5
     assert result["submitted"] is True
+
+
+def test_text_to_video_without_an_aspect_ratio_is_refused_before_any_request():
+    transport = FakeTransport()
+
+    error = error_of(make_client(transport).video_create, "p", 6, approved_cost_usd=1.5)
+
+    assert error.category == "usage" and "--aspect-ratio" in error.message
+    assert transport.calls == []
+
+
+@pytest.mark.parametrize(
+    "status, body",
+    [
+        (
+            200,
+            {"error": {"message": f"synthetic rejection {KEY}", "type": "invalid_request_error"}},
+        ),
+        (200, {"error": "synthetic rejection [REDACTED]"}),
+        (422, {"error": {"message": "synthetic rejection [REDACTED]"}}),
+        (400, {"error": {"message": "synthetic rejection [REDACTED]"}}),
+    ],
+)
+def test_an_error_object_in_place_of_the_job_is_a_failed_job_with_its_message(status, body):
+    transport = FakeTransport()
+    url = f"{VIDEOS}/video_synthetic-1"
+    transport.add_json("GET", url, body, status=status)
+    transport.add_json("GET", url, body, status=status)
+    client = make_client(transport, sleep=lambda _: None, clock=lambda: 0.0)
+
+    result = client.video_status("video_synthetic-1")
+    waited = client.video_wait("video_synthetic-1", interval=15, max_wait=600)
+
+    assert result["status"] == "failed" and result["ok"] is False
+    assert result["rejected_after_acceptance"] is True
+    assert result["error"] == {"message": "synthetic rejection [REDACTED]"}
+    assert (waited["status"], waited["ok"], waited["timed_out"]) == ("failed", False, False)
+    assert waited["polls"] == 1 and transport.methods() == [("GET", url)] * 2
+
+
+@pytest.mark.parametrize(
+    "status, category", [(404, "not_found"), (401, "authentication"), (500, "server")]
+)
+def test_other_status_failures_stay_errors_and_are_not_called_a_failed_job(status, category):
+    transport = FakeTransport()
+    transport.add_json(
+        "GET", f"{VIDEOS}/video_synthetic-1", {"error": {"message": "x"}}, status=status
+    )
+
+    assert error_of(make_client(transport).video_status, "video_synthetic-1").category == category
 
 
 @pytest.mark.parametrize("names", [["a.png"], ["a.png", "b.jpg", "c.webp"]])
@@ -326,7 +383,9 @@ def test_create_timeout_reports_a_possibly_billed_job_and_is_never_retried():
     transport.add_prices()
     transport.add("POST", VIDEOS, exception=TimeoutError("synthetic"))
 
-    error = error_of(make_client(transport).video_create, "p", 6, approved_cost_usd=1.5)
+    error = error_of(
+        make_client(transport).video_create, "p", 6, aspect_ratio="1:1", approved_cost_usd=1.5
+    )
 
     assert error.category == "timeout"
     assert "may have been accepted and billed" in error.message
@@ -344,7 +403,9 @@ def test_create_failures_are_classified_redacted_and_not_retried(status, categor
     body = {"error": {"message": f"rejected Bearer {KEY} api_key=another-secret"}}
     transport.add_json("POST", VIDEOS, body, status=status)
 
-    error = error_of(make_client(transport).video_create, "p", 6, approved_cost_usd=1.5)
+    error = error_of(
+        make_client(transport).video_create, "p", 6, aspect_ratio="1:1", approved_cost_usd=1.5
+    )
 
     assert (error.category, error.http_status) == (category, status)
     assert KEY not in error.message and "another-secret" not in error.message
@@ -813,6 +874,8 @@ def test_cli_quote_then_create_wait_and_download(tmp_path):
         "p",
         "--approved-cost-usd",
         "1.5",
+        "--aspect-ratio",
+        "1:1",
         "--reference",
         reference,
     ]
@@ -834,7 +897,9 @@ def test_cli_refusals_exit_2_with_one_json_object_and_no_billable_request(tmp_pa
     request_file = tmp_path / "request.json"
     request_file.write_text(json.dumps(SYSTEMONE_BODY), encoding="utf-8")
 
-    code, result = run_cli(["video-create", "--seconds", "6", "--prompt", "p"], transport)
+    code, result = run_cli(
+        ["video-create", "--seconds", "6", "--prompt", "p", "--aspect-ratio", "1:1"], transport
+    )
     assert (code, result["error"]["category"]) == (2, "approval_required")
     code, result = run_cli(["video-create", "--seconds", "2", "--prompt", "p"], transport)
     assert (code, result["error"]["category"]) == (2, "usage")
@@ -948,6 +1013,8 @@ def test_video_document_states_the_cost_gate_and_the_api_facts():
         "never create it a second time",
     ):
         assert fact in document
+    assert "charged when it is accepted" in document and "is still charged" in document
+    assert "`--aspect-ratio` is required" in document
     for absent in ("extra_params", "fl2va", "ref2va", "first frame", "last frame"):
         assert absent not in document
 

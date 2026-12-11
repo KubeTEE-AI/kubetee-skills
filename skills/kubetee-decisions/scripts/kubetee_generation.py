@@ -620,6 +620,9 @@ class GenerationClient:
         value = self._json_object(reply)
         if value.get("object") != "video" or not isinstance(value.get("status"), str):
             raise ResponseError("video response must be an object:video with a status")
+        return self._video_fields(operation, reply, value)
+
+    def _video_fields(self, operation: str, reply: _Reply, value: dict[str, Any]) -> dict[str, Any]:
         error = value.get("error")
         if isinstance(error, dict):
             error = {"message": self._safe(error.get("message") or "video job failed")}
@@ -662,6 +665,9 @@ class GenerationClient:
         duration = _valid_seconds(seconds)
         if size is not None and _SIZE.fullmatch(size) is None:
             raise UsageError("size must look like WIDTHxHEIGHT")
+        if aspect_ratio is None and not references:
+            # Without it the service accepts and charges the job, then rejects it.
+            raise UsageError("text-to-video needs an explicit --aspect-ratio such as 16:9 or 1:1")
         if aspect_ratio is not None and _ASPECT_RATIO.fullmatch(aspect_ratio) is None:
             raise UsageError("aspect ratio must look like 16:9")
         quote = self.video_quote(duration)
@@ -701,7 +707,31 @@ class GenerationClient:
 
     def video_status(self, video_id: str) -> dict[str, Any]:
         path = "/videos/" + urllib.parse.quote(_valid_video_id(video_id), safe="")
-        return self._video_result("video-status", self._exchange(self._request(path)))
+        try:
+            reply = self._exchange(self._request(path))
+        except ClientError as error:
+            if error.category != "invalid_request":
+                raise
+            # The service rejected the accepted job itself: that is a failed job.
+            return self._rejected_job(video_id, error.http_status, error.message)
+        value = self._json_object(reply)
+        if "status" not in value and value.get("error"):
+            # An error object in place of the job means the job was rejected after acceptance.
+            detail = value["error"]
+            message = detail.get("message") if isinstance(detail, dict) else detail
+            return self._rejected_job(video_id, reply.status, message or "video job failed")
+        return self._video_result("video-status", reply)
+
+    def _rejected_job(self, video_id: str, status: int | None, message: Any) -> dict[str, Any]:
+        return {
+            "ok": False,
+            "operation": "video-status",
+            "http_status": status,
+            "video_id": video_id,
+            "status": "failed",
+            "rejected_after_acceptance": True,
+            "error": {"message": self._safe(message)},
+        }
 
     def video_wait(self, video_id: str, *, interval: float, max_wait: float) -> dict[str, Any]:
         if not (math.isfinite(interval) and math.isfinite(max_wait) and interval >= 5 <= max_wait):
