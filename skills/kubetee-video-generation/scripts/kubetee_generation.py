@@ -1007,8 +1007,9 @@ def decision_payload(route: str, body: Any) -> dict[str, Any]:
         if route == "systemone"
         else ("input", list, {"predicate", "choice", "score"})
     )
-    # Only the documented keys are sent: an unknown key could change what the paid request
-    # does or what its reply looks like, and this client could not account for either.
+    # Only the documented keys are sent. The routes also take media fields, refused above
+    # because this client is text only, and the decisions route takes prompt-cache fields,
+    # refused here because this client does not account for their effect on a paid request.
     unknown = sorted(
         str(key) for key in body if key not in {subject, "questions", "model", "stream"}
     )
@@ -1028,7 +1029,11 @@ def decision_payload(route: str, body: Any) -> dict[str, Any]:
     for question in questions.values() if isinstance(questions, dict) else questions:
         if not isinstance(question, dict) or question.get("type") not in kinds:
             raise UsageError(f"{route} question types are: {', '.join(sorted(kinds))}")
-    return {**body, "model": DECISION_MODEL}
+    # `stream` is not a field of either route: a false value is accepted and left out.
+    return {
+        **{key: value for key, value in body.items() if key != "stream"},
+        "model": DECISION_MODEL,
+    }
 
 
 class _ArgumentParser(argparse.ArgumentParser):

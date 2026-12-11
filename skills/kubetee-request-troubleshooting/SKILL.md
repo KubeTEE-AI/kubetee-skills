@@ -66,7 +66,7 @@ With separate explicit approval:
 python3 scripts/kubetee_gateway.py stream --model EXACT_SCOPED_ID
 ```
 
-Check `done_seen`, `premature_eof`, `malformed_event_count`, usage-only chunks, and event/delta/batch arrival times. One arrival burst yields `INCONCLUSIVE`; more than one yields `STREAMING`. Reasoning deltas are streamed output and count like answer deltas, so a reasoning model shows `STREAMING` before its answer starts. The client incrementally handles fragmented SSE, reasoning deltas, empty choices, final usage, and the completion marker without resubmission.
+Check `done_seen`, `premature_eof`, `malformed_event_count`, usage-only chunks, and event/delta/batch arrival times. The time lists print their first 64 entries (`times_truncated` says when more arrived; the counts are complete) and the whole probe ends with a `timeout` error after 300 seconds. One arrival burst yields `INCONCLUSIVE`; more than one yields `STREAMING`. Reasoning deltas are streamed output and count like answer deltas, so a reasoning model shows `STREAMING` before its answer starts. The client incrementally handles fragmented SSE, reasoning deltas, empty choices, final usage, and the completion marker without resubmission.
 
 Add `--show-content` only when the user explicitly permits generated content and reasoning in output. Avoid sharing even sanitized logs until their scope is understood.
 

@@ -1843,8 +1843,9 @@ def catalog_entry(model_group, **fields):
         "model_group": model_group,
         "providers": ["must-not-escape"],
         "mode": "chat",
-        "max_input_tokens": 1000,
-        "max_output_tokens": 100,
+        # The live catalog writes token windows as floats.
+        "max_input_tokens": 1000.0,
+        "max_output_tokens": 100.0,
         "input_cost_per_token": 1e-07,
         "output_cost_per_token": 2e-07,
         "tpm": 5,
@@ -2000,5 +2001,143 @@ def test_gateway_documents_describe_the_probe_and_the_status_codes_as_built():
     discovery = documents["kubetee-model-discovery"]
     assert "selected metadata" not in discovery
     assert "models --details" in discovery
+    assert "kubetee_gateway.py catalog" in discovery and "sends no key" in discovery
     for field in ("mode", "max_input_tokens", "input_cost_per_token"):
         assert f"`{field}`" in discovery
+
+
+@pytest.mark.parametrize(
+    "published, printed",
+    [
+        (1048576.0, 1048576),
+        (512.0, 512),
+        (512, 512),
+        (0.0, 0),
+        (None, None),
+        (512.5, None),
+        (-1.0, None),
+        (True, None),
+        ("512", None),
+    ],
+)
+def test_catalog_token_windows_accept_whole_floats_only(published, printed):
+    transport = FakeTransport()
+    transport.add_json(OFFICIAL_MODELS, model_payload("model-a"))
+    transport.add_json(
+        OFFICIAL_CATALOG,
+        [catalog_entry("model-a", max_input_tokens=published, max_output_tokens=published)],
+    )
+
+    row = make_client(transport).list_models(details=True)["models"][0]
+
+    assert row["max_input_tokens"] == printed and row["max_output_tokens"] == printed
+    assert not isinstance(row["max_input_tokens"], (bool, float))
+
+
+@pytest.mark.parametrize("literal", ["NaN", "Infinity", "1e999"])
+def test_catalog_with_a_non_finite_number_is_a_failed_catalog_not_a_value(literal):
+    transport = FakeTransport()
+    transport.add_json(OFFICIAL_MODELS, model_payload("model-a"))
+    body = '[{"model_group":"model-a","max_input_tokens":' + literal + "}]"
+    transport.add(OFFICIAL_CATALOG, body.encode())
+
+    result = make_client(transport).list_models(details=True)
+
+    assert result["catalog"]["ok"] is False and "models" not in result
+
+
+def test_published_prices_keep_the_catalog_numbers_including_zero():
+    transport = FakeTransport()
+    transport.add_json(OFFICIAL_MODELS, model_payload("model-a"))
+    transport.add(
+        OFFICIAL_CATALOG,
+        b'[{"model_group":"model-a","input_cost_per_token":1.2250000000000001e-6,'
+        b'"output_cost_per_token":0.0}]',
+    )
+
+    row = make_client(transport).list_models(details=True)["models"][0]
+
+    assert row["input_cost_per_token"] == 1.2250000000000001e-6
+    assert row["output_cost_per_token"] == 0.0
+
+
+def test_catalog_command_needs_no_key_and_sends_none():
+    transport = FakeTransport()
+    transport.add_json(OFFICIAL_CATALOG, [catalog_entry("model-a"), catalog_entry("model-b")])
+    output = io.StringIO()
+
+    # A key in the environment is not read for this command.
+    for environ in ({}, {"KUBETEE_API_KEY": "unit-test-key"}):
+        transport.add_json(OFFICIAL_CATALOG, [catalog_entry("model-a"), catalog_entry("model-b")])
+        status = gateway.main(["catalog"], environ=environ, transport=transport, stdout=output)
+        assert status == 0
+    result = json.loads(output.getvalue().splitlines()[0])
+
+    assert result["key_sent"] is False and result["model_count"] == 2
+    assert result["models"][0] == {
+        "id": "model-a",
+        "listed": True,
+        "mode": "chat",
+        "max_input_tokens": 1000,
+        "max_output_tokens": 100,
+        "input_cost_per_token": 1e-07,
+        "output_cost_per_token": 2e-07,
+    }
+    for call in transport.calls:
+        assert call.request.full_url == OFFICIAL_CATALOG
+        assert call.request.get_header("Authorization") is None
+    assert "must-not-escape" not in output.getvalue()
+
+
+@pytest.mark.parametrize(
+    "arguments", [["models"], ["models", "--details"], ["diagnose"], ["complete", "--model", "m"]]
+)
+def test_every_other_command_still_refuses_to_run_without_a_key(arguments):
+    transport = FakeTransport()
+    output = io.StringIO()
+
+    status = gateway.main(arguments, environ={}, transport=transport, stdout=output)
+
+    assert status == 2
+    assert json.loads(output.getvalue())["error"]["category"] == "configuration"
+    assert transport.calls == []
+
+
+def test_a_keyless_client_cannot_build_an_authenticated_request():
+    transport = FakeTransport()
+    client = gateway.GatewayClient(None, transport=transport)
+
+    for operation in (client.list_models, lambda: client.complete("m"), lambda: client.stream("m")):
+        with pytest.raises(gateway.ConfigError):
+            operation()
+    assert transport.calls == []
+
+
+def test_stream_ends_at_the_overall_deadline_without_a_retry():
+    chunks = [b'data: {"choices":[{"delta":{"content":"a"}}]}\n\n'] * 5
+    transport = fed_transport(chunks)
+    ticks = iter([0.0, 1.0, gateway.STREAM_DEADLINE_SECONDS + 1.5, 9999.0, 9999.0])
+
+    with pytest.raises(gateway.RequestError) as caught:
+        make_client(transport, clock=lambda: next(ticks)).stream("model")
+
+    assert caught.value.category == "timeout"
+    assert "overall deadline" in caught.value.message
+    assert len(transport.calls) == 1
+
+
+def test_stream_prints_a_bounded_number_of_times_and_complete_counts():
+    total = gateway.MAX_PRINTED_TIMES + 10
+    chunks = [b'data: {"choices":[{"delta":{"content":"a"}}]}\n\n'] * total
+    chunks.append(b"data: [DONE]\n\n")
+    ticks = iter(float(index) / 100 for index in range(10_000))
+
+    result = make_client(fed_transport(chunks), clock=lambda: next(ticks)).stream("model")
+
+    assert result["ok"] is True
+    assert result["delta_count"] == total and result["arrival_bursts"] == total + 1
+    for name in ("batch_times", "event_times", "delta_times"):
+        assert len(result[name]) == gateway.MAX_PRINTED_TIMES
+    assert result["times_truncated"] is True
+    assert result["first_delta_time"] < result["last_delta_time"]
+    assert result["last_delta_time"] > result["delta_times"][-1]

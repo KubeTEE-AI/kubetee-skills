@@ -1173,7 +1173,8 @@ def test_documented_decision_keys_are_sent_and_nothing_else(route):
     make_client(transport).decide(route, body, approve_billable=True)
 
     sent = json.loads(transport.calls[0][0].data)
-    assert set(sent) == set(source) | {"model", "stream"}
+    # `stream` is not a field of either route, so a false value is not forwarded.
+    assert set(sent) == set(source) | {"model"}
 
 
 def test_score_answers_with_a_fraction_and_unlisted_fields_pass_through_unchanged():
@@ -1205,7 +1206,7 @@ def test_streamed_decision_requests_are_refused_before_any_request(route, stream
     assert transport.calls == []
 
 
-def test_stream_false_is_accepted_and_sent_as_written():
+def test_stream_false_is_accepted_and_left_out_of_the_request():
     transport = FakeTransport()
     transport.add_json("POST", f"{BASE}/systemone", {"answers": SYSTEMONE_ANSWERS})
 
@@ -1213,7 +1214,23 @@ def test_stream_false_is_accepted_and_sent_as_written():
         "systemone", {**SYSTEMONE_BODY, "stream": False}, approve_billable=True
     )
 
-    assert json.loads(transport.calls[0][0].data)["stream"] is False
+    assert "stream" not in json.loads(transport.calls[0][0].data)
+
+
+@pytest.mark.parametrize(
+    "extra", [{"prompt_cache_key": "k"}, {"prompt_cache_options": {}}, {"safety_identifier": "u"}]
+)
+def test_gateway_fields_this_client_does_not_account_for_are_refused(extra):
+    transport = FakeTransport()
+
+    error = error_of(
+        make_client(transport).decide,
+        "decisions",
+        {**DECISIONS_BODY, **extra},
+        approve_billable=True,
+    )
+
+    assert error.category == "usage" and transport.calls == []
 
 
 def test_the_three_packages_declare_identical_permissions_and_say_which_commands_they_use():

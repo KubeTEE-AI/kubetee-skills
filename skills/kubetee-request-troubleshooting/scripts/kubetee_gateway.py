@@ -33,6 +33,10 @@ SYNTHETIC_PROMPT = "Reply with the single word OK."
 DEFAULT_PROBE_MAX_TOKENS = 512
 MAX_PROBE_MAX_TOKENS = 2048
 PUBLIC_CATALOG_PATH = "/public/model_hub"
+# The whole stream probe must end within this time, whatever the pace of its reads.
+STREAM_DEADLINE_SECONDS = 300.0
+# Arrival times printed per list; the counts are always complete.
+MAX_PRINTED_TIMES = 64
 _PLACEHOLDER_CREDENTIALS = {
     "your-api-key",
     "your_api_key",
@@ -222,6 +226,16 @@ def _token_count(value: Any) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         return None
     return value
+
+
+def _published_count(value: Any) -> int | None:
+    """A whole, non-negative count; the public catalog writes these as floats (512.0)."""
+
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value) or value < 0 or value != int(value):
+        return None
+    return int(value)
 
 
 def _published_price(value: Any) -> int | float | None:
@@ -492,7 +506,7 @@ class _Reply:
 class GatewayClient:
     def __init__(
         self,
-        api_key: str,
+        api_key: str | None,
         *,
         base_url: str = DEFAULT_BASE_URL,
         allow_custom_base: bool = False,
@@ -500,7 +514,10 @@ class GatewayClient:
         timeout: float = DEFAULT_TIMEOUT,
         clock: Callable[[], float] = time.monotonic,
     ):
-        if not isinstance(api_key, str) or not api_key or api_key != api_key.strip():
+        if api_key is None:
+            # Keyless use: only the root routes that take no credential can be called.
+            api_key = ""
+        elif not isinstance(api_key, str) or not api_key or api_key != api_key.strip():
             raise ConfigError("KUBETEE_API_KEY must contain a nonempty client key")
         if any(unicodedata.category(character) == "Cc" for character in api_key):
             raise ConfigError("KUBETEE_API_KEY contains unsafe control characters")
@@ -546,6 +563,8 @@ class GatewayClient:
             # Root routes that need no credential: the key is never sent to them.
             url = _origin(self._base_parts) + path
         else:
+            if not self._api_key:
+                raise ConfigError("KUBETEE_API_KEY must be set to a client-scoped key")
             url = self.base_url + path
             headers["Authorization"] = f"Bearer {self._api_key}"
         if payload is not None:
@@ -733,10 +752,27 @@ class GatewayClient:
         mode = entry.get("mode")
         row["mode"] = self._safe(mode, limit=64) if isinstance(mode, str) and mode else None
         for field in ("max_input_tokens", "max_output_tokens"):
-            row[field] = _token_count(entry.get(field))
+            row[field] = _published_count(entry.get(field))
         for field in ("input_cost_per_token", "output_cost_per_token"):
             row[field] = _published_price(entry.get(field))
         return row
+
+    def catalog(self) -> dict[str, Any]:
+        """Every model the public catalog publishes. No key is needed or sent."""
+
+        entries = self._public_catalog()
+        models = [
+            self._catalog_row(_response_identity(model_id, "model ID"), entry)
+            for model_id, entry in entries.items()
+        ]
+        return {
+            "ok": True,
+            "operation": "catalog",
+            "http_status": 200,
+            "key_sent": False,
+            "model_count": len(models),
+            "models": models,
+        }
 
     def list_models(self, *, details: bool = False) -> dict[str, Any]:
         result = self._list_model_ids()
@@ -922,6 +958,10 @@ class GatewayClient:
                     raise ResponseError("stream exceeds the configured size bound")
                 arrival_bursts += 1
                 now = self._clock()
+                if now - started > STREAM_DEADLINE_SECONDS:
+                    raise RequestError(
+                        "timeout", "stream passed its overall deadline; no retry was attempted"
+                    )
                 batch_times.append(round(max(0.0, now - started), 6))
                 text = decoder.decode(chunk)
                 process_events(parser.feed(text), now)
@@ -949,9 +989,14 @@ class GatewayClient:
             "delta_count": delta_count,
             "malformed_event_count": malformed_events,
             "arrival_bursts": arrival_bursts,
-            "batch_times": batch_times,
-            "event_times": event_times,
-            "delta_times": delta_times,
+            # The first MAX_PRINTED_TIMES of each; the counts above are complete.
+            "batch_times": batch_times[:MAX_PRINTED_TIMES],
+            "event_times": event_times[:MAX_PRINTED_TIMES],
+            "delta_times": delta_times[:MAX_PRINTED_TIMES],
+            "times_truncated": max(len(batch_times), len(event_times), len(delta_times))
+            > MAX_PRINTED_TIMES,
+            "first_delta_time": delta_times[0] if delta_times else None,
+            "last_delta_time": delta_times[-1] if delta_times else None,
             "done_seen": done_seen,
             "premature_eof": not done_seen,
             "stream_classification": "STREAMING" if arrival_bursts > 1 else "INCONCLUSIVE",
@@ -1024,7 +1069,7 @@ def _parser() -> argparse.ArgumentParser:
     parser = _ArgumentParser(description=__doc__)
     _add_common_options(parser)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("models", "diagnose"):
+    for name in ("models", "diagnose", "catalog"):
         command = commands.add_parser(name)
         _add_common_options(command, suppress=True)
         if name == "models":
@@ -1070,8 +1115,10 @@ def main(
     try:
         arguments = _parser().parse_args(argv)
         operation = arguments.command
-        api_key = environment.get("KUBETEE_API_KEY")
-        if api_key is None:
+        # The public catalog takes no credential, so that one command runs without a key
+        # and never reads the variable.
+        api_key = None if operation == "catalog" else environment.get("KUBETEE_API_KEY")
+        if api_key is None and operation != "catalog":
             raise ConfigError("KUBETEE_API_KEY must be set to a client-scoped key")
         client = GatewayClient(
             api_key,
@@ -1080,7 +1127,9 @@ def main(
             transport=transport,
             timeout=arguments.timeout,
         )
-        if operation == "models":
+        if operation == "catalog":
+            result = client.catalog()
+        elif operation == "models":
             result = client.list_models(details=arguments.details)
         elif operation == "diagnose":
             result = client.diagnose()

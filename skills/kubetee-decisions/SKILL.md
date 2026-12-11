@@ -73,7 +73,7 @@ Put the request body in a local JSON file. The client sets `model` itself and re
 }
 ```
 
-Give score levels from lowest to highest. The body may hold only these keys (plus `model`, which the client sets): the client refuses any other key before sending, because it could not account for what an unknown key does to a paid request.
+Give score levels from lowest to highest. The body may hold only these keys (plus `model`, which the client sets): the client refuses any other key before sending. The routes themselves also accept media fields, which this text-only client refuses, and `/v1/decisions` accepts prompt-cache fields, which the client refuses because it does not account for their effect on a paid request.
 
 ## Procedure
 

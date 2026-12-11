@@ -71,6 +71,10 @@ Gateway packages 0.2.0 (`kubetee-gateway-quickstart`, `kubetee-model-discovery`,
   per-token prices that the public catalog publishes, read without the key.
   Plain `models` still prints IDs only, and the document no longer says
   otherwise.
+- `catalog` prints the same fields for every published model. It needs no
+  key and sends none.
+- The stream probe ends after 300 seconds overall and prints at most 64
+  entries of each time list.
 - The troubleshooting table says that an unknown model name answers 400 and a
   blocked or out-of-scope model 403; 404 is a wrong route or resource ID.
 
