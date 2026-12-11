@@ -97,6 +97,16 @@ Generation and decision packages 0.1.2 (0.1.1 was not published):
 - The video document says that, through the command line, a job rejected after
   acceptance shows as a request error on the status check.
 
+Still in 0.1.2 (nothing was released in between), the generation and decision
+packages no longer carry a model ID. One keyless read of the public price list
+gives the model and its price: the one public model of the command's kind is
+used, none is an error that names the list, several are listed and the user
+chooses with `--model`. A billable command needs `--approved-model` with the
+ID the price step printed, or the user's own `--model`, so a request is never
+sent with a model the user was not shown. A gateway model rename therefore
+needs no new package. No package, and neither shared client, names a model, a
+vendor or a product; a test enforces it.
+
 ## Client support boundaries
 
 All packages are designed to expose the open Agent Skills package shape: root `SKILL.md`, YAML frontmatter, and optional accompanying files. Support for invoking a skill is not implied by support for downloading it.

@@ -33,9 +33,10 @@ from typing import Any, Protocol
 
 DEFAULT_BASE_URL = "https://llm.kubetee.ai/v1"
 PRICING_PATH = "/gamma/pricing.json"
-VIDEO_MODEL = "minimaxai/minimax-h3-tee"
-IMAGE_MODEL = "minimaxai/minimax-h3-image-tee"
-DECISION_MODEL = "decisionmodels/reax-1.4-tee"
+# No model ID is written in this client. The public price list names every public model
+# with its kind (`mode`), and the model of a command is the one model of that kind.
+KIND_MODES = {"video": "video_generation", "image": "image_generation", "decision": "decisions"}
+_MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}")
 MIN_VIDEO_SECONDS = 4.0
 REFERENCE_FIELD = "input_references"
 REFUSED_DECISION_FIELDS = ("images", "assets", "audio", "videos")
@@ -413,6 +414,77 @@ def _price_entries(document: Any, model: str) -> list[dict[str, float | int]]:
     return prices
 
 
+def _valid_model_id(value: Any, error_class: type[ClientError]) -> str:
+    if not isinstance(value, str) or _MODEL_ID.fullmatch(value) is None:
+        raise error_class("model ID is not a usable identifier")
+    return value
+
+
+def _catalog_models(document: Any) -> tuple[dict[str, str | None], int]:
+    """Every usable model ID in the price list with its kind, and how many entries were ignored.
+
+    An entry this helper cannot read (an unusual ID, a kind that is not text, one ID under
+    two kinds) is left out and counted: one odd entry must not stop every command.
+    """
+
+    if not isinstance(document, dict) or not isinstance(document.get("models"), list):
+        raise ResponseError("price list must be an object with models[]")
+    listed: dict[str, str | None] = {}
+    conflicting: set[str] = set()
+    ignored = 0
+    for entry in document["models"]:
+        model = entry.get("model") if isinstance(entry, dict) else None
+        mode = entry.get("mode") if isinstance(entry, dict) else None
+        usable = isinstance(model, str) and _MODEL_ID.fullmatch(model) is not None
+        if not usable or not (mode is None or isinstance(mode, str)):
+            ignored += 1
+        elif listed.setdefault(model, mode) != mode:
+            # One ID under two kinds: the list cannot say what the model is.
+            conflicting.add(model)
+            ignored += 1
+    for model in conflicting:
+        del listed[model]
+        ignored += 1
+    return listed, ignored
+
+
+def select_model(
+    document: Any, kind: str, model: str | None, catalog_url: str
+) -> tuple[str, str, int]:
+    """The model of a command, where it came from (`argument` or `catalog`), and the
+    number of price list entries that were ignored as unreadable.
+
+    Without an explicit model, exactly one public model of the kind must be listed.
+    An explicit model is used as written unless the list names it under another kind.
+    """
+
+    mode = KIND_MODES[kind]
+    listed, ignored = _catalog_models(document)
+    if model is not None:
+        chosen = _valid_model_id(model, UsageError)
+        known = listed.get(chosen)
+        if known is not None and known != mode:
+            raise UsageError(
+                f"model {chosen} is listed as kind {_single_line(known, limit=48)}, not {mode}; "
+                "nothing was sent"
+            )
+        return chosen, "argument", ignored
+    candidates = sorted(name for name, known in listed.items() if known == mode)
+    if not candidates:
+        skipped = f" ({ignored} unreadable entries were ignored)" if ignored else ""
+        raise ResponseError(
+            f"no usable public model of kind {mode} is listed at {catalog_url}{skipped}; "
+            "nothing was sent. Check that list, or pass the model the user names with --model"
+        )
+    if len(candidates) > 1:
+        raise UsageError(
+            f"{len(candidates)} public models of kind {mode} are listed at {catalog_url}: "
+            f"{', '.join(candidates[:12])}. Ask the user which one and pass it with --model; "
+            "nothing was sent"
+        )
+    return candidates[0], "catalog", ignored
+
+
 def _unit_price(prices: list[dict[str, float | int]], *fields: str) -> float | None:
     """The single published unit price, or None when it is absent or ambiguous.
 
@@ -613,17 +685,31 @@ class GenerationClient:
 
     # --- prices -----------------------------------------------------------
 
-    def price(self, model: str) -> dict[str, Any]:
-        """Read the model's current public prices. Sends no credential."""
+    def price(self, kind: str, model: str | None = None) -> dict[str, Any]:
+        """Select the model of this kind and read its current public prices.
 
-        reply = self._exchange(self._request(PRICING_PATH, authenticated=False))
+        One request, without a credential: the same document names the model and its
+        prices, so the ID and the price shown to the user always belong together.
+        """
+
+        if kind not in KIND_MODES:
+            raise UsageError("kind must be video, image or decision")
+        request = self._request(PRICING_PATH, authenticated=False)
+        reply = self._exchange(request)
         document = self._json_object(reply)
-        prices = _price_entries(document, model)
+        selected, source, ignored = select_model(document, kind, model, request.full_url)
+        prices = _price_entries(document, selected)
         return {
             "ok": True,
             "operation": "price",
             "http_status": reply.status,
-            "model": model,
+            "kind": kind,
+            "model": selected,
+            # `catalog`: the one public model of this kind. `argument`: given with --model.
+            "model_source": source,
+            "price_list": request.full_url,
+            # Entries of the list that could not be read and were left out.
+            "catalog_entries_ignored": ignored,
             "listed": bool(prices),
             "currency": self._safe(document.get("currency", "unknown"), limit=16),
             "prices": prices,
@@ -634,9 +720,40 @@ class GenerationClient:
             "usd_per_input_token": _unit_price(prices, "input_cost_per_token"),
         }
 
-    def video_quote(self, seconds: float) -> dict[str, Any]:
+    def _approved_model(
+        self, kind: str, model: str | None, approved_model: str | None
+    ) -> dict[str, Any]:
+        """The model a charged request may use, from one keyless read of the price list.
+
+        A model resolved from the list is used only when the caller passes the same ID
+        back as approved: a charged request never names a model the user was not shown.
+        """
+
+        return self._require_shown(self.price(kind, model), model, approved_model)
+
+    @staticmethod
+    def _require_shown(
+        price: dict[str, Any], model: str | None, approved_model: str | None
+    ) -> dict[str, Any]:
+        if model is not None and approved_model is not None and approved_model != model:
+            raise UsageError("--model and --approved-model name different models; nothing was sent")
+        if model is None and approved_model != price["model"]:
+            raise ApprovalError(
+                f"this request would use model {price['model']}; show it to the user and pass "
+                f"--approved-model {price['model']} once they agree. Nothing was sent"
+            )
+        if not price["listed"]:
+            # The user cannot have been told what this costs.
+            raise UsageError(
+                f"model {price['model']} has no price in the public price list at "
+                f"{price['price_list']}, so its cost cannot be shown; nothing was sent. "
+                "Use a model that list prices"
+            )
+        return price
+
+    def video_quote(self, seconds: float, model: str | None = None) -> dict[str, Any]:
         duration = _valid_seconds(seconds)
-        price = self.price(VIDEO_MODEL)
+        price = self.price("video", model)
         unit = price["usd_per_second"]
         return {
             **price,
@@ -692,6 +809,8 @@ class GenerationClient:
         references: Sequence[Upload] = (),
         size: str | None = None,
         aspect_ratio: str | None = None,
+        model: str | None = None,
+        approved_model: str | None = None,
     ) -> dict[str, Any]:
         text = _valid_prompt(prompt)
         duration = _valid_seconds(seconds)
@@ -702,7 +821,7 @@ class GenerationClient:
             raise UsageError("text-to-video needs an explicit --aspect-ratio such as 16:9 or 1:1")
         if aspect_ratio is not None and _ASPECT_RATIO.fullmatch(aspect_ratio) is None:
             raise UsageError("aspect ratio must look like 16:9")
-        quote = self.video_quote(duration)
+        quote = self._require_shown(self.video_quote(duration, model), model, approved_model)
         estimate = quote["estimated_cost_usd"]
         if estimate is None:
             if not approve_unpublished_price:
@@ -715,7 +834,7 @@ class GenerationClient:
                 f"the user must approve the current estimate of {estimate:.6f} USD "
                 "with --approved-cost-usd; nothing was submitted"
             )
-        fields = [("model", VIDEO_MODEL), ("prompt", text), ("seconds", f"{duration:g}")]
+        fields = [("model", quote["model"]), ("prompt", text), ("seconds", f"{duration:g}")]
         if size is not None:
             fields.append(("size", size))
         if aspect_ratio is not None:
@@ -731,6 +850,8 @@ class GenerationClient:
         result.update(
             {
                 "submitted": True,
+                "model": quote["model"],
+                "model_source": quote["model_source"],
                 "requested_seconds": duration,
                 "estimated_cost_usd": estimate,
                 "reference_count": len(references),
@@ -829,7 +950,13 @@ class GenerationClient:
     # --- images -----------------------------------------------------------
 
     def _image_result(
-        self, operation: str, reply: _Reply, output_dir: str, prefix: str, count: int
+        self,
+        operation: str,
+        reply: _Reply,
+        output_dir: str,
+        prefix: str,
+        count: int,
+        selected: dict[str, Any],
     ) -> dict[str, Any]:
         value = self._json_object(reply)
         data = value.get("data")
@@ -862,6 +989,8 @@ class GenerationClient:
             "operation": operation,
             "http_status": reply.status,
             "call_id": self._call_id(reply),
+            "model": selected["model"],
+            "model_source": selected["model_source"],
             "response_bytes": len(reply.body),
             "image_count": len(images),
             "images": images,
@@ -903,14 +1032,17 @@ class GenerationClient:
         size: str | None = None,
         prefix: str = "image",
         max_response_bytes: int = MAX_IMAGE_RESPONSE_BYTES,
+        model: str | None = None,
+        approved_model: str | None = None,
     ) -> dict[str, Any]:
         text = self._image_arguments(prompt, count, size, output_dir, prefix, approve_billable)
-        payload: dict[str, Any] = {"model": IMAGE_MODEL, "prompt": text, "n": count}
+        selected = self._approved_model("image", model, approved_model)
+        payload: dict[str, Any] = {"model": selected["model"], "prompt": text, "n": count}
         if size is not None:
             payload["size"] = size
         request = self._request("/images/generations", method="POST", payload=payload)
         reply = self._exchange(request, max_response_bytes)
-        return self._image_result("image-generate", reply, output_dir, prefix, count)
+        return self._image_result("image-generate", reply, output_dir, prefix, count, selected)
 
     def image_edit(
         self,
@@ -923,11 +1055,14 @@ class GenerationClient:
         size: str | None = None,
         prefix: str = "edit",
         max_response_bytes: int = MAX_IMAGE_RESPONSE_BYTES,
+        model: str | None = None,
+        approved_model: str | None = None,
     ) -> dict[str, Any]:
         text = self._image_arguments(prompt, count, size, output_dir, prefix, approve_billable)
         if not images:
             raise UsageError("an edit needs at least one input image")
-        fields = [("model", IMAGE_MODEL), ("prompt", text), ("n", str(count))]
+        selected = self._approved_model("image", model, approved_model)
+        fields = [("model", selected["model"]), ("prompt", text), ("n", str(count))]
         if size is not None:
             fields.append(("size", size))
         body, content_type = encode_multipart(fields, [("image", upload) for upload in images])
@@ -935,16 +1070,30 @@ class GenerationClient:
             "/images/edits", method="POST", body=body, content_type=content_type
         )
         reply = self._exchange(request, max_response_bytes)
-        return self._image_result("image-edit", reply, output_dir, prefix, count)
+        return self._image_result("image-edit", reply, output_dir, prefix, count, selected)
 
     # --- decisions --------------------------------------------------------
 
-    def decide(self, route: str, body: Any, *, approve_billable: bool = False) -> dict[str, Any]:
-        payload = decision_payload(route, body)
+    def decide(
+        self,
+        route: str,
+        body: Any,
+        *,
+        approve_billable: bool = False,
+        model: str | None = None,
+        approved_model: str | None = None,
+    ) -> dict[str, Any]:
+        checked = decision_payload(route, body)
         if not approve_billable:
             raise ApprovalError(
                 "a billable decision request needs --approve-billable from the user"
             )
+        written = checked.get("model")
+        if written is not None and model is not None and written != model:
+            raise UsageError("the request file and --model name different models; nothing was sent")
+        explicit = model if model is not None else written
+        selected = self._approved_model("decision", explicit, approved_model)
+        payload = {**checked, "model": selected["model"]}
         reply = self._exchange(self._request(f"/{route}", method="POST", payload=payload))
         value = self._json_object(reply)
         answers = value.get("answers")
@@ -961,6 +1110,8 @@ class GenerationClient:
             "route": route,
             "http_status": reply.status,
             "call_id": self._call_id(reply),
+            "model": selected["model"],
+            "model_source": selected["model_source"],
             # The service's own name for the model; it need not equal the requested ID.
             "response_model": (
                 self._safe(value["model"], limit=128) if value.get("model") else None
@@ -989,7 +1140,7 @@ def _has_image_part(value: Any) -> bool:
 
 
 def decision_payload(route: str, body: Any) -> dict[str, Any]:
-    """Validate a text-only decision request and pin the model."""
+    """Validate a text-only decision request. The caller sets the model."""
 
     if route not in {"systemone", "decisions"}:
         raise UsageError("route must be systemone or decisions")
@@ -1000,8 +1151,8 @@ def decision_payload(route: str, body: Any) -> dict[str, Any]:
     if body.get("stream"):
         # A streamed reply is charged but is not the JSON object this client reads.
         raise UsageError("decision requests are not streamed; remove stream or set it to false")
-    if "model" in body and body["model"] != DECISION_MODEL:
-        raise UsageError(f"model must be {DECISION_MODEL} or omitted")
+    if body.get("model") is not None:
+        _valid_model_id(body["model"], UsageError)
     subject, wanted, kinds = (
         ("state", dict, {"noul", "choice", "score"})
         if route == "systemone"
@@ -1031,14 +1182,23 @@ def decision_payload(route: str, body: Any) -> dict[str, Any]:
             raise UsageError(f"{route} question types are: {', '.join(sorted(kinds))}")
     # `stream` is not a field of either route: a false value is accepted and left out.
     return {
-        **{key: value for key, value in body.items() if key != "stream"},
-        "model": DECISION_MODEL,
+        key: value
+        for key, value in body.items()
+        if key != "stream" and not (key == "model" and value is None)
     }
 
 
 class _ArgumentParser(argparse.ArgumentParser):
     def error(self, message):
         raise UsageError("invalid arguments; use --help for the supported client commands")
+
+
+def _add_model_options(command: argparse.ArgumentParser) -> None:
+    command.add_argument("--model", help="exact model ID chosen by the user")
+    command.add_argument(
+        "--approved-model",
+        help="the model ID the price step printed, once the user agreed to it",
+    )
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -1059,9 +1219,11 @@ def _parser() -> argparse.ArgumentParser:
 
     price = commands.add_parser("price", help="read current public prices; no key is sent")
     price.add_argument("--kind", required=True, choices=("video", "image", "decision"))
+    price.add_argument("--model", help="exact model ID; default: the one public model of the kind")
 
     quote = commands.add_parser("video-quote", help="estimate a video's cost; nothing is submitted")
     quote.add_argument("--seconds", required=True, type=float)
+    quote.add_argument("--model", help="exact model ID; default: the one public video model")
 
     create = commands.add_parser("video-create", help="submit one approved video job")
     create.add_argument("--prompt", required=True)
@@ -1071,6 +1233,7 @@ def _parser() -> argparse.ArgumentParser:
     create.add_argument("--reference", action="append", default=[], help="local image file")
     create.add_argument("--size", help="WIDTHxHEIGHT")
     create.add_argument("--aspect-ratio")
+    _add_model_options(create)
 
     status = commands.add_parser("video-status", help="read one job's state")
     status.add_argument("--id", required=True)
@@ -1094,6 +1257,7 @@ def _parser() -> argparse.ArgumentParser:
         image.add_argument("--size", help="WIDTHxHEIGHT")
         image.add_argument("--prefix", default="image" if name == "image-generate" else "edit")
         image.add_argument("--max-response-bytes", type=int, default=MAX_IMAGE_RESPONSE_BYTES)
+        _add_model_options(image)
         if name == "image-edit":
             image.add_argument("--image", action="append", default=[], help="local image file")
 
@@ -1101,16 +1265,16 @@ def _parser() -> argparse.ArgumentParser:
     decide.add_argument("--route", required=True, choices=("systemone", "decisions"))
     decide.add_argument("--request-file", required=True, help="local JSON request body")
     decide.add_argument("--approve-billable", action="store_true")
+    _add_model_options(decide)
     return parser
 
 
 def _run(client: GenerationClient, arguments: argparse.Namespace) -> dict[str, Any]:
     command = arguments.command
     if command == "price":
-        kinds = {"video": VIDEO_MODEL, "image": IMAGE_MODEL, "decision": DECISION_MODEL}
-        return client.price(kinds[arguments.kind])
+        return client.price(arguments.kind, arguments.model)
     if command == "video-quote":
-        return client.video_quote(arguments.seconds)
+        return client.video_quote(arguments.seconds, arguments.model)
     if command == "video-create":
         return client.video_create(
             arguments.prompt,
@@ -1120,6 +1284,8 @@ def _run(client: GenerationClient, arguments: argparse.Namespace) -> dict[str, A
             references=load_uploads(arguments.reference),
             size=arguments.size,
             aspect_ratio=arguments.aspect_ratio,
+            model=arguments.model,
+            approved_model=arguments.approved_model,
         )
     if command == "video-status":
         return client.video_status(arguments.id)
@@ -1142,6 +1308,8 @@ def _run(client: GenerationClient, arguments: argparse.Namespace) -> dict[str, A
             "size": arguments.size,
             "prefix": arguments.prefix,
             "max_response_bytes": arguments.max_response_bytes,
+            "model": arguments.model,
+            "approved_model": arguments.approved_model,
         }
         if command == "image-generate":
             return client.image_generate(arguments.prompt, arguments.output_dir, **options)
@@ -1153,7 +1321,13 @@ def _run(client: GenerationClient, arguments: argparse.Namespace) -> dict[str, A
         body = _strict_json_loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
         raise UsageError("request file must be strict UTF-8 JSON") from exc
-    return client.decide(arguments.route, body, approve_billable=arguments.approve_billable)
+    return client.decide(
+        arguments.route,
+        body,
+        approve_billable=arguments.approve_billable,
+        model=arguments.model,
+        approved_model=arguments.approved_model,
+    )
 
 
 def main(

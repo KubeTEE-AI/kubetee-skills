@@ -1,6 +1,6 @@
 ---
 name: kubetee-video-generation
-description: Generate MiniMax H3 video from text or reference images on KubeTEE, cost approved first.
+description: Generate video from text or reference images through the KubeTEE gateway, cost approved first.
 license: MIT
 compatibility: Python 3.10+ with TLS 1.3; KubeTEE OpenAI-compatible client gateway
 metadata:
@@ -16,7 +16,7 @@ permissions:
 
 # KubeTEE Video Generation
 
-Create a video with model `minimaxai/minimax-h3-tee` through `https://llm.kubetee.ai/v1`, using the OpenAI-style videos API: create a job, poll it, download the result. Every video has a generated soundtrack. The packaged standard-library client submits a job only after the user has approved its current cost, and never resubmits.
+Create a video through `https://llm.kubetee.ai/v1`, using the OpenAI-style videos API: create a job, poll it, download the result. This skill names no model: the client reads the public price list and uses the one public video model listed there, so the model can change without a change to this skill. The packaged standard-library client submits a job only after the user has approved its current cost, and never resubmits.
 
 The bundled client is the same file in the video, image and decision skills, which is why every one of them declares the same file permissions. This skill uses only its `video-*` commands: it reads the reference images you name and writes the one video file you name.
 
@@ -24,21 +24,21 @@ The bundled client is the same file in the video, image and decision skills, whi
 
 - A client-scoped key in `KUBETEE_API_KEY`. Never use a master, provider, or administration credential, and never put the key in prompts, files, command arguments, or logs.
 - Python 3.10+. No dependency is installed.
-- The key must be allowed to use the model. Check with the `kubetee-model-discovery` skill; if the ID is missing, request access from the service owner.
+- The key must be allowed to use the video model that step 1 below prints. Check with the `kubetee-model-discovery` skill; if the ID is missing, request access from the service owner.
 
 ## Cost comes first
 
-Video is billed per second of output, and a job is charged when it is accepted: a request that the service accepts and later rejects or fails is still charged. Get the request right before submitting it. Durations under 4 seconds are not supported; the client refuses them before any request.
+Video is billed per second of output, and a job is charged when it is accepted: a request that the service accepts and later rejects or fails is still charged. Get the request right before submitting it. Durations under 4 seconds are not supported; the client refuses them before any request. Limits beyond the checks named in this file belong to the gateway and to the model behind it; the client carries no other.
 
-1. Read the current price and the estimate. This sends no key and submits nothing:
+1. Read the current model, price and estimate. This sends no key and submits nothing:
 
    ```bash
    python3 scripts/kubetee_generation.py video-quote --seconds 6
    ```
 
-   The price is read from `https://llm.kubetee.ai/gamma/pricing.json` at that moment. Never quote a price from memory, from this file, or from an earlier run.
+   The model and the price are read from `https://llm.kubetee.ai/gamma/pricing.json` at that moment, in one request. Never quote a price or a model from memory, from this file, or from an earlier run. `model` is the ID that would be used and `model_source` says why: `catalog` when it is the only public video model in the list, `argument` when it was given with `--model`. If the list has no video model the command fails and names the list; if it has several, the command lists them and stops: ask the user which one and pass it with `--model ID`. The client never picks one.
 
-2. Tell the user the duration and `estimated_cost_usd`, and wait for an explicit yes for that amount.
+2. Tell the user the `model`, the duration and `estimated_cost_usd`, and wait for an explicit yes for that model and that amount.
 
 3. If `listed` is false or `estimated_cost_usd` is null, no single per-second price is published for this model. Say so, show `prices` as returned, and do not guess a figure. Submit only if the user accepts an unknown cost in so many words.
 
@@ -50,11 +50,11 @@ Run commands from this skill directory. Each command prints one compact JSON obj
 
    ```bash
    python3 scripts/kubetee_generation.py video-create --seconds 6 \
-     --approved-cost-usd APPROVED_USD --aspect-ratio 16:9 \
+     --approved-cost-usd APPROVED_USD --approved-model APPROVED_MODEL --aspect-ratio 16:9 \
      --prompt "A drone shot over a foggy pine forest at dawn"
    ```
 
-   `APPROVED_USD` is the `estimated_cost_usd` the user said yes to. The client reads the price again and refuses to submit when the approved amount differs from the current estimate. With no published price it needs `--approve-unpublished-price` instead. Keep `video_id` from the output.
+   `APPROVED_USD` is the `estimated_cost_usd` and `APPROVED_MODEL` the `model` the user said yes to. The client reads the list again, once, before submitting, and refuses to submit when the model it would use is not the approved one or when the approved amount differs from the current estimate: a job is never sent with a model or a price the user was not shown. With `--model ID` (the user's own choice) `--approved-model` is not needed; a model the list names under another kind is refused, and so is a billable request for a model the list gives no price for. With no published price it needs `--approve-unpublished-price` instead. Keep `video_id` from the output.
 
    | Mode | Flags | Request sent |
    |---|---|---|
