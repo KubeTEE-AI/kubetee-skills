@@ -28,6 +28,15 @@ from typing import Any, Protocol
 
 DEFAULT_BASE_URL = "https://llm.kubetee.ai/v1"
 SYNTHETIC_PROMPT = "Reply with the single word OK."
+# A reasoning model spends tokens on reasoning before the answer, so the probe cap leaves room
+# for both. The model stops as soon as the one-word answer is complete.
+DEFAULT_PROBE_MAX_TOKENS = 512
+MAX_PROBE_MAX_TOKENS = 2048
+PUBLIC_CATALOG_PATH = "/public/model_hub"
+# The whole stream probe must end within this time, whatever the pace of its reads.
+STREAM_DEADLINE_SECONDS = 300.0
+# Arrival times printed per list; the counts are always complete.
+MAX_PRINTED_TIMES = 64
 _PLACEHOLDER_CREDENTIALS = {
     "your-api-key",
     "your_api_key",
@@ -216,6 +225,32 @@ def _response_identity(value: Any, label: str) -> str:
 def _token_count(value: Any) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         return None
+    return value
+
+
+def _published_count(value: Any) -> int | None:
+    """A whole, non-negative count; the public catalog writes these as floats (512.0)."""
+
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value) or value < 0 or value != int(value):
+        return None
+    return int(value)
+
+
+def _published_price(value: Any) -> int | float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value) or value < 0:
+        return None
+    return value
+
+
+def _probe_max_tokens(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise UsageError("max tokens must be a whole number")
+    if not 1 <= value <= MAX_PROBE_MAX_TOKENS:
+        raise UsageError(f"max tokens must be between 1 and {MAX_PROBE_MAX_TOKENS}")
     return value
 
 
@@ -471,7 +506,7 @@ class _Reply:
 class GatewayClient:
     def __init__(
         self,
-        api_key: str,
+        api_key: str | None,
         *,
         base_url: str = DEFAULT_BASE_URL,
         allow_custom_base: bool = False,
@@ -479,7 +514,10 @@ class GatewayClient:
         timeout: float = DEFAULT_TIMEOUT,
         clock: Callable[[], float] = time.monotonic,
     ):
-        if not isinstance(api_key, str) or not api_key or api_key != api_key.strip():
+        if api_key is None:
+            # Keyless use: only the root routes that take no credential can be called.
+            api_key = ""
+        elif not isinstance(api_key, str) or not api_key or api_key != api_key.strip():
             raise ConfigError("KUBETEE_API_KEY must contain a nonempty client key")
         if any(unicodedata.category(character) == "Cc" for character in api_key):
             raise ConfigError("KUBETEE_API_KEY contains unsafe control characters")
@@ -521,9 +559,12 @@ class GatewayClient:
             "User-Agent": "kubetee-gateway-client/0.1.0",
         }
         data = None
-        if path.startswith("/health/"):
+        if path.startswith("/health/") or path == PUBLIC_CATALOG_PATH:
+            # Root routes that need no credential: the key is never sent to them.
             url = _origin(self._base_parts) + path
         else:
+            if not self._api_key:
+                raise ConfigError("KUBETEE_API_KEY must be set to a client-scoped key")
             url = self.base_url + path
             headers["Authorization"] = f"Bearer {self._api_key}"
         if payload is not None:
@@ -689,7 +730,71 @@ class GatewayClient:
         reply = self._exchange(self._request(f"/health/{check}"))
         return self._health_result(check, reply)
 
-    def list_models(self) -> dict[str, Any]:
+    def _public_catalog(self) -> dict[str, dict[str, Any]]:
+        reply = self._exchange(self._request(PUBLIC_CATALOG_PATH))
+        try:
+            value = _strict_json_loads(reply.body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise ResponseError(
+                "public catalog was not valid UTF-8 JSON", http_status=reply.status
+            ) from exc
+        if not isinstance(value, list):
+            raise ResponseError("public catalog must be a JSON array", http_status=reply.status)
+        entries: dict[str, dict[str, Any]] = {}
+        for item in value:
+            if isinstance(item, dict) and isinstance(item.get("model_group"), str):
+                entries.setdefault(item["model_group"], item)
+        return entries
+
+    def _catalog_row(self, model_id: str, entry: dict[str, Any] | None) -> dict[str, Any]:
+        row: dict[str, Any] = {"id": model_id, "listed": entry is not None}
+        entry = entry or {}
+        mode = entry.get("mode")
+        row["mode"] = self._safe(mode, limit=64) if isinstance(mode, str) and mode else None
+        for field in ("max_input_tokens", "max_output_tokens"):
+            row[field] = _published_count(entry.get(field))
+        for field in ("input_cost_per_token", "output_cost_per_token"):
+            row[field] = _published_price(entry.get(field))
+        return row
+
+    def catalog(self) -> dict[str, Any]:
+        """Every model the public catalog publishes. No key is needed or sent."""
+
+        entries = self._public_catalog()
+        models = [
+            self._catalog_row(_response_identity(model_id, "model ID"), entry)
+            for model_id, entry in entries.items()
+        ]
+        return {
+            "ok": True,
+            "operation": "catalog",
+            "http_status": 200,
+            "key_sent": False,
+            "model_count": len(models),
+            "models": models,
+        }
+
+    def list_models(self, *, details: bool = False) -> dict[str, Any]:
+        result = self._list_model_ids()
+        if not details:
+            return result
+        # Second request, without the key: what the public catalog publishes for these IDs.
+        try:
+            catalog = self._public_catalog()
+        except ClientError as error:
+            result["catalog"] = {
+                "ok": False,
+                "http_status": error.http_status,
+                "error": error.as_dict(),
+            }
+            return result
+        result["catalog"] = {"ok": True, "http_status": 200}
+        result["models"] = [
+            self._catalog_row(model_id, catalog.get(model_id)) for model_id in result["model_ids"]
+        ]
+        return result
+
+    def _list_model_ids(self) -> dict[str, Any]:
         reply = self._exchange(self._request("/models"))
         value = self._json_object(reply)
         data = value.get("data")
@@ -710,21 +815,31 @@ class GatewayClient:
             "call_id": _response_identity(call_id, "call ID") if call_id else "unknown",
         }
 
-    def _completion_request(self, model: str, *, stream: bool) -> urllib.request.Request:
+    def _completion_request(
+        self, model: str, *, stream: bool, max_tokens: int = DEFAULT_PROBE_MAX_TOKENS
+    ) -> urllib.request.Request:
         selected_model = _valid_model(model)
         payload = {
             "model": selected_model,
             "messages": [{"role": "user", "content": SYNTHETIC_PROMPT}],
-            "max_tokens": 20,
+            "max_tokens": _probe_max_tokens(max_tokens),
             "stream": stream,
         }
         if stream:
             payload["stream_options"] = {"include_usage": True}
         return self._request("/chat/completions", method="POST", payload=payload)
 
-    def complete(self, model: str, *, show_content: bool = False) -> dict[str, Any]:
+    def complete(
+        self,
+        model: str,
+        *,
+        show_content: bool = False,
+        max_tokens: int = DEFAULT_PROBE_MAX_TOKENS,
+    ) -> dict[str, Any]:
         selected_model = _valid_model(model)
-        reply = self._exchange(self._completion_request(selected_model, stream=False))
+        reply = self._exchange(
+            self._completion_request(selected_model, stream=False, max_tokens=max_tokens)
+        )
         value = self._json_object(reply)
         first, message = _validated_completion_parts(value)
         content = message["content"] or ""
@@ -748,6 +863,8 @@ class GatewayClient:
             "finish_reason": (
                 self._safe(first["finish_reason"]) if first["finish_reason"] is not None else None
             ),
+            # The cap was spent before any answer text, typically on reasoning.
+            "cap_reached_before_answer": first["finish_reason"] == "length" and content == "",
             "content_present": bool(content),
             "content_empty": content == "",
             "content_length": len(content),
@@ -760,9 +877,15 @@ class GatewayClient:
             result["reasoning_content"] = self._safe(reasoning, limit=MAX_RESPONSE_BYTES)
         return result
 
-    def stream(self, model: str, *, show_content: bool = False) -> dict[str, Any]:
+    def stream(
+        self,
+        model: str,
+        *,
+        show_content: bool = False,
+        max_tokens: int = DEFAULT_PROBE_MAX_TOKENS,
+    ) -> dict[str, Any]:
         selected_model = _valid_model(model)
-        request = self._completion_request(selected_model, stream=True)
+        request = self._completion_request(selected_model, stream=True, max_tokens=max_tokens)
         request.add_header("Accept", "text/event-stream")
         response = self._send(request)
         started = self._clock()
@@ -780,9 +903,10 @@ class GatewayClient:
         done_seen = False
         response_bytes = 0
         usage = _parse_usage(None)
+        finish_reason = None
 
         def process_events(events: list[str], now: float) -> None:
-            nonlocal event_count, delta_count, malformed_events, done_seen, usage
+            nonlocal event_count, delta_count, malformed_events, done_seen, usage, finish_reason
             for event in events:
                 event_count += 1
                 event_times.append(round(max(0.0, now - started), 6))
@@ -799,6 +923,8 @@ class GatewayClient:
                     usage = _parse_usage(event_usage)
                 for choice in choices:
                     delta = choice.get("delta", {})
+                    if isinstance(choice.get("finish_reason"), str):
+                        finish_reason = self._safe(choice["finish_reason"])
                     content = delta.get("content")
                     reasoning = delta.get("reasoning_content")
                     has_delta = False
@@ -818,8 +944,13 @@ class GatewayClient:
             if not 200 <= status <= 299:
                 body = self._read(response, MAX_RESPONSE_BYTES)
                 raise self._error_from_reply(_Reply(status, headers, body))
+            # read() waits until READ_BYTES have arrived or the stream ends, which hides how a
+            # short stream was delivered. read1() returns what one arrival made available.
+            read_available = getattr(response, "read1", None)
+            if not callable(read_available):
+                read_available = response.read
             while not done_seen:
-                chunk = response.read(READ_BYTES)
+                chunk = read_available(READ_BYTES)
                 if not chunk:
                     break
                 response_bytes += len(chunk)
@@ -827,6 +958,10 @@ class GatewayClient:
                     raise ResponseError("stream exceeds the configured size bound")
                 arrival_bursts += 1
                 now = self._clock()
+                if now - started > STREAM_DEADLINE_SECONDS:
+                    raise RequestError(
+                        "timeout", "stream passed its overall deadline; no retry was attempted"
+                    )
                 batch_times.append(round(max(0.0, now - started), 6))
                 text = decoder.decode(chunk)
                 process_events(parser.feed(text), now)
@@ -854,12 +989,19 @@ class GatewayClient:
             "delta_count": delta_count,
             "malformed_event_count": malformed_events,
             "arrival_bursts": arrival_bursts,
-            "batch_times": batch_times,
-            "event_times": event_times,
-            "delta_times": delta_times,
+            # The first MAX_PRINTED_TIMES of each; the counts above are complete.
+            "batch_times": batch_times[:MAX_PRINTED_TIMES],
+            "event_times": event_times[:MAX_PRINTED_TIMES],
+            "delta_times": delta_times[:MAX_PRINTED_TIMES],
+            "times_truncated": max(len(batch_times), len(event_times), len(delta_times))
+            > MAX_PRINTED_TIMES,
+            "first_delta_time": delta_times[0] if delta_times else None,
+            "last_delta_time": delta_times[-1] if delta_times else None,
             "done_seen": done_seen,
             "premature_eof": not done_seen,
             "stream_classification": "STREAMING" if arrival_bursts > 1 else "INCONCLUSIVE",
+            "finish_reason": finish_reason,
+            "cap_reached_before_answer": finish_reason == "length" and content == "",
             "content_present": bool(content),
             "content_length": len(content),
             "reasoning_present": bool(reasoning),
@@ -927,9 +1069,15 @@ def _parser() -> argparse.ArgumentParser:
     parser = _ArgumentParser(description=__doc__)
     _add_common_options(parser)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("models", "diagnose"):
+    for name in ("models", "diagnose", "catalog"):
         command = commands.add_parser(name)
         _add_common_options(command, suppress=True)
+        if name == "models":
+            command.add_argument(
+                "--details",
+                action="store_true",
+                help="add mode, token window and prices from the public catalog",
+            )
     for name in ("complete", "stream"):
         command = commands.add_parser(name)
         _add_common_options(command, suppress=True)
@@ -938,6 +1086,13 @@ def _parser() -> argparse.ArgumentParser:
             "--show-content",
             action="store_true",
             help="include generated content and reasoning in JSON output",
+        )
+        command.add_argument(
+            "--max-tokens",
+            type=int,
+            default=DEFAULT_PROBE_MAX_TOKENS,
+            help=f"token cap of the probe (default {DEFAULT_PROBE_MAX_TOKENS}, "
+            f"maximum {MAX_PROBE_MAX_TOKENS})",
         )
     return parser
 
@@ -960,8 +1115,10 @@ def main(
     try:
         arguments = _parser().parse_args(argv)
         operation = arguments.command
-        api_key = environment.get("KUBETEE_API_KEY")
-        if api_key is None:
+        # The public catalog takes no credential, so that one command runs without a key
+        # and never reads the variable.
+        api_key = None if operation == "catalog" else environment.get("KUBETEE_API_KEY")
+        if api_key is None and operation != "catalog":
             raise ConfigError("KUBETEE_API_KEY must be set to a client-scoped key")
         client = GatewayClient(
             api_key,
@@ -970,14 +1127,24 @@ def main(
             transport=transport,
             timeout=arguments.timeout,
         )
-        if operation == "models":
-            result = client.list_models()
+        if operation == "catalog":
+            result = client.catalog()
+        elif operation == "models":
+            result = client.list_models(details=arguments.details)
         elif operation == "diagnose":
             result = client.diagnose()
         elif operation == "complete":
-            result = client.complete(arguments.model, show_content=arguments.show_content)
+            result = client.complete(
+                arguments.model,
+                show_content=arguments.show_content,
+                max_tokens=arguments.max_tokens,
+            )
         else:
-            result = client.stream(arguments.model, show_content=arguments.show_content)
+            result = client.stream(
+                arguments.model,
+                show_content=arguments.show_content,
+                max_tokens=arguments.max_tokens,
+            )
         _json_write(result, output)
         return 0 if result.get("ok", True) else 1
     except (UsageError, ConfigError) as error:

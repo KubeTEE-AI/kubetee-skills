@@ -5,7 +5,7 @@ license: MIT
 compatibility: Python 3.10+ with TLS 1.3; KubeTEE OpenAI-compatible client gateway
 metadata:
   author: KubeTEE-AI
-  version: "0.1.1"
+  version: "0.2.0"
 allowed-tools: Read, Glob, Grep
 permissions:
   - "environment: KUBETEE_API_KEY and KUBETEE_BASE_URL"
@@ -31,7 +31,17 @@ Run from this skill directory:
    python3 scripts/kubetee_gateway.py models
    ```
 
-   The request is exactly `GET /v1/models` against the official gateway. A successful result has `object: list` and validated `data[].id` values; the output exposes only sanitized IDs and selected metadata.
+   The request is exactly `GET /v1/models` against the official gateway. A successful result has `object: list` and validated `data[].id` values; the output is the sanitized IDs in `model_ids`, their count and a call ID. That list carries no other model metadata.
+
+   To choose between models, add the published metadata:
+
+   ```bash
+   python3 scripts/kubetee_gateway.py models --details
+   ```
+
+   This makes a second `GET`, without the key, to the gateway's public catalog and adds a `models` list with one row per ID of this key: `id`, `listed`, `mode`, `max_input_tokens`, `max_output_tokens`, `input_cost_per_token` and `output_cost_per_token` (US dollars per token), each exactly as the catalog publishes it. `null` means the catalog publishes no value, not zero or unlimited; `listed: false` means the catalog has no entry for that ID. If the catalog request fails, `catalog.ok` is `false` and `model_ids` is still valid. The catalog describes the product; only `model_ids` says what this key can call.
+
+   Without a key, `python3 scripts/kubetee_gateway.py catalog` prints the same fields for every model the public catalog publishes. It sends no key and does not read `KUBETEE_API_KEY`; it is not a statement about what any key can call.
 
 2. Read `model_ids` in the current JSON result. If the list is empty, report that no model was disclosed to this key. If `model_ids` is empty or the required scoped ID is missing, request access from the service owner; never choose an arbitrary fallback. Do not substitute a default, the first model from an earlier result, a public catalog entry, or a guessed alias.
 

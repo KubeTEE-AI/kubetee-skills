@@ -207,7 +207,7 @@ def test_completion_is_explicit_synthetic_probe_with_allowlisted_metadata_and_us
     assert body == {
         "model": "requested-model",
         "messages": [{"role": "user", "content": gateway.SYNTHETIC_PROMPT}],
-        "max_tokens": 20,
+        "max_tokens": gateway.DEFAULT_PROBE_MAX_TOKENS,
         "stream": False,
     }
     assert result["requested_model"] == "requested-model"
@@ -599,6 +599,8 @@ class ChunkedResponse(FakeResponse):
     def read(self, size=-1):
         return self.chunks.pop(0) if self.chunks else b""
 
+    read1 = read
+
 
 def sse_response(chunks):
     return ChunkedResponse(chunks)
@@ -643,7 +645,7 @@ def test_stream_uses_incremental_sse_parsing_for_fragmentation_reasoning_usage_a
     assert "reasoning_content" not in result
     body = json.loads(transport.calls[0].request.data)
     assert body["model"] == "stream-model"
-    assert body["max_tokens"] == 20
+    assert body["max_tokens"] == gateway.DEFAULT_PROBE_MAX_TOKENS
     assert body["stream"] is True
     assert body["stream_options"] == {"include_usage": True}
 
@@ -1039,6 +1041,8 @@ class BodyErrorResponse(FakeResponse):
         if self.chunks:
             return self.chunks.pop(0)
         raise self.error
+
+    read1 = read
 
     def close(self):
         self.closed_by_client = True
@@ -1555,7 +1559,7 @@ def test_skill_documents_are_concise_client_only_and_have_required_metadata():
         assert len(frontmatter["description"]) <= 1024
         assert frontmatter["license"] == "MIT"
         assert frontmatter["compatibility"]
-        assert frontmatter["metadata"] == {"author": "KubeTEE-AI", "version": "0.1.1"}
+        assert frontmatter["metadata"] == {"author": "KubeTEE-AI", "version": "0.2.0"}
         assert frontmatter["allowed-tools"] == "Read, Glob, Grep"
         assert [grant.split(":", 1)[0] for grant in frontmatter["permissions"]] == [
             "environment",
@@ -1619,3 +1623,521 @@ def test_compatibility_matrix_lists_each_gateway_skill_version(name):
     assert f"| `{name}` | {version} |" in compatibility
     # The released version stays listed as what the Hub serves.
     assert f"| `{name}` | 0.1.0 |" in compatibility
+
+
+# --- end-to-end findings: probe cap, real arrival bursts, public metadata ---
+
+OFFICIAL_CATALOG = "https://llm.kubetee.ai/public/model_hub"
+
+
+def probe_reply(content, *, reasoning=None, finish_reason="stop"):
+    message = {"role": "assistant", "content": content}
+    if reasoning is not None:
+        message["reasoning_content"] = reasoning
+    return {
+        "id": "response-id",
+        "object": "chat.completion",
+        "model": "body-model",
+        "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}],
+    }
+
+
+def test_probe_cap_leaves_room_for_reasoning_and_is_bounded():
+    assert gateway.DEFAULT_PROBE_MAX_TOKENS >= 256
+    assert gateway.DEFAULT_PROBE_MAX_TOKENS <= gateway.MAX_PROBE_MAX_TOKENS <= 4096
+
+
+@pytest.mark.parametrize("operation", ["complete", "stream"])
+def test_max_tokens_option_sets_the_probe_cap(operation):
+    transport = FakeTransport()
+    if operation == "complete":
+        transport.add_json(OFFICIAL_COMPLETIONS, probe_reply("OK"))
+    else:
+        transport.replies[OFFICIAL_COMPLETIONS] = [sse_response([b"data: [DONE]\n\n"])]
+    output = io.StringIO()
+
+    status = gateway.main(
+        [operation, "--model", "model", "--max-tokens", "64"],
+        environ={"KUBETEE_API_KEY": "unit-test-key"},
+        transport=transport,
+        stdout=output,
+    )
+
+    assert status == 0
+    assert json.loads(transport.calls[0].request.data)["max_tokens"] == 64
+
+
+@pytest.mark.parametrize("value", ["0", "-1", str(gateway.MAX_PROBE_MAX_TOKENS + 1), "1.5", "many"])
+@pytest.mark.parametrize("operation", ["complete", "stream"])
+def test_max_tokens_outside_the_bound_is_refused_before_any_request(operation, value):
+    transport = FakeTransport()
+    output = io.StringIO()
+
+    status = gateway.main(
+        [operation, "--model", "model", "--max-tokens", value],
+        environ={"KUBETEE_API_KEY": "unit-test-key"},
+        transport=transport,
+        stdout=output,
+    )
+
+    assert status == 2
+    assert json.loads(output.getvalue())["error"]["category"] == "usage"
+    assert transport.calls == []
+
+
+@pytest.mark.parametrize("value", [True, 0, 2.0, "8", gateway.MAX_PROBE_MAX_TOKENS + 1])
+def test_max_tokens_argument_is_validated_by_the_client_too(value):
+    transport = FakeTransport()
+
+    with pytest.raises(gateway.UsageError):
+        make_client(transport).complete("model", max_tokens=value)
+    assert transport.calls == []
+
+
+def test_complete_reports_a_cap_spent_on_reasoning_before_any_answer():
+    transport = FakeTransport()
+    transport.add_json(
+        OFFICIAL_COMPLETIONS, probe_reply("", reasoning="thinking", finish_reason="length")
+    )
+    transport.add_json(OFFICIAL_COMPLETIONS, probe_reply("OK", reasoning="thinking"))
+    client = make_client(transport)
+
+    spent = client.complete("model")
+    answered = client.complete("model")
+
+    assert spent["cap_reached_before_answer"] is True
+    assert spent["content_empty"] is True and spent["reasoning_present"] is True
+    assert answered["cap_reached_before_answer"] is False
+    assert answered["content_present"] is True
+
+
+def test_stream_reports_finish_reason_and_a_cap_spent_on_reasoning():
+    spent = make_client(
+        fed_transport(
+            [
+                b'data: {"choices":[{"delta":{"reasoning_content":"think"}}]}\n\n',
+                b'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n',
+                b"data: [DONE]\n\n",
+            ]
+        )
+    ).stream("model")
+    answered = make_client(
+        fed_transport(
+            [
+                b'data: {"choices":[{"delta":{"reasoning_content":"think"}}]}\n\n',
+                b'data: {"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}\n\n',
+                b"data: [DONE]\n\n",
+            ]
+        )
+    ).stream("model")
+
+    assert spent["finish_reason"] == "length"
+    assert spent["cap_reached_before_answer"] is True
+    # Reasoning deltas are streamed output: they count as deltas and as arrival bursts.
+    assert spent["delta_count"] == 1
+    assert spent["stream_classification"] == "STREAMING"
+    assert answered["finish_reason"] == "stop"
+    assert answered["cap_reached_before_answer"] is False
+    assert answered["delta_count"] == 2
+
+
+class BlockingReadResponse(FakeResponse):
+    """read() fills the requested size as http.client does; read1() returns one arrival."""
+
+    def __init__(self, chunks):
+        super().__init__(b"".join(chunks), headers={"content-type": "text/event-stream"})
+        self.arrivals = list(chunks)
+
+    def read1(self, size=-1):
+        return self.arrivals.pop(0) if self.arrivals else b""
+
+
+def test_stream_counts_arrivals_not_filled_read_buffers():
+    transport = FakeTransport()
+    transport.replies[OFFICIAL_COMPLETIONS] = [
+        BlockingReadResponse(
+            [
+                b'data: {"choices":[{"delta":{"reasoning_content":"a"}}]}\n\n',
+                b'data: {"choices":[{"delta":{"content":"OK"}}]}\n\n',
+                b"data: [DONE]\n\n",
+            ]
+        )
+    ]
+
+    result = make_client(transport).stream("model")
+
+    assert result["ok"] is True
+    assert result["arrival_bursts"] == 3
+    assert result["stream_classification"] == "STREAMING"
+
+
+def test_stream_over_a_real_connection_sees_each_delayed_chunk_as_its_own_burst():
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    release = threading.Event()
+    parts = [
+        b'data: {"choices":[{"delta":{"reasoning_content":"a"}}]}\n\n',
+        (
+            b'data: {"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}\n\n'
+            b"data: [DONE]\n\n"
+        ),
+    ]
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            for index, part in enumerate(parts):
+                if index:
+                    # The second chunk leaves only after the client has read the first.
+                    release.wait(10)
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(part), part))
+                self.wfile.flush()
+            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.handle_request, daemon=True)
+    thread.start()
+    ticks = iter(range(1000))
+
+    def clock():
+        tick = next(ticks)
+        if tick >= 1:
+            release.set()
+        return float(tick)
+
+    try:
+        client = gateway.GatewayClient(
+            "unit-test-key",
+            base_url=f"http://127.0.0.1:{server.server_address[1]}/v1",
+            allow_custom_base=True,
+            timeout=10,
+            clock=clock,
+        )
+        result = client.stream("model")
+    finally:
+        release.set()
+        thread.join(10)
+        server.server_close()
+
+    assert result["ok"] is True
+    assert result["arrival_bursts"] >= 2
+    assert result["stream_classification"] == "STREAMING"
+    assert result["delta_times"][0] < result["delta_times"][-1]
+    assert result["finish_reason"] == "stop"
+
+
+def catalog_entry(model_group, **fields):
+    entry = {
+        "model_group": model_group,
+        "providers": ["must-not-escape"],
+        "mode": "chat",
+        # The live catalog writes token windows as floats.
+        "max_input_tokens": 1000.0,
+        "max_output_tokens": 100.0,
+        "input_cost_per_token": 1e-07,
+        "output_cost_per_token": 2e-07,
+        "tpm": 5,
+        "rpm": 6,
+        "supported_endpoints": ["/must/not/escape"],
+        "deployment_pricing": [{"provider": "must-not-escape"}],
+    }
+    entry.update(fields)
+    return entry
+
+
+def test_models_without_details_makes_one_request_and_prints_ids_only():
+    transport = FakeTransport()
+    transport.add_json(OFFICIAL_MODELS, model_payload("model-a"))
+
+    result = make_client(transport).list_models()
+
+    assert [call.request.full_url for call in transport.calls] == [OFFICIAL_MODELS]
+    assert set(result) == {"ok", "operation", "http_status", "model_ids", "model_count", "call_id"}
+
+
+def test_models_details_adds_only_the_published_mode_window_and_prices():
+    transport = FakeTransport()
+    transport.add_json(OFFICIAL_MODELS, model_payload("model-a", "model-b", "model-c"))
+    transport.add_json(
+        OFFICIAL_CATALOG,
+        [
+            catalog_entry("model-a"),
+            catalog_entry(
+                "model-b",
+                mode=None,
+                max_input_tokens=None,
+                max_output_tokens=True,
+                input_cost_per_token=-1,
+                output_cost_per_token="free",
+            ),
+            catalog_entry("another-key-model"),
+            "not-an-entry",
+        ],
+    )
+    output = io.StringIO()
+
+    status = gateway.main(
+        ["models", "--details"],
+        environ={"KUBETEE_API_KEY": "unit-test-key"},
+        transport=transport,
+        stdout=output,
+    )
+
+    result = json.loads(output.getvalue())
+    assert status == 0
+    assert result["model_ids"] == ["model-a", "model-b", "model-c"]
+    assert result["catalog"] == {"ok": True, "http_status": 200}
+    assert result["models"] == [
+        {
+            "id": "model-a",
+            "listed": True,
+            "mode": "chat",
+            "max_input_tokens": 1000,
+            "max_output_tokens": 100,
+            "input_cost_per_token": 1e-07,
+            "output_cost_per_token": 2e-07,
+        },
+        {
+            "id": "model-b",
+            "listed": True,
+            "mode": None,
+            "max_input_tokens": None,
+            "max_output_tokens": None,
+            "input_cost_per_token": None,
+            "output_cost_per_token": None,
+        },
+        {
+            "id": "model-c",
+            "listed": False,
+            "mode": None,
+            "max_input_tokens": None,
+            "max_output_tokens": None,
+            "input_cost_per_token": None,
+            "output_cost_per_token": None,
+        },
+    ]
+    assert "must-not-escape" not in output.getvalue()
+    assert "another-key-model" not in output.getvalue()
+    models_call, catalog_call = transport.calls
+    assert models_call.request.get_header("Authorization") == "Bearer unit-test-key"
+    assert catalog_call.request.full_url == OFFICIAL_CATALOG
+    assert catalog_call.request.get_method() == "GET"
+    assert catalog_call.request.get_header("Authorization") is None
+    assert "unit-test-key" not in str(catalog_call.request.header_items())
+
+
+@pytest.mark.parametrize(
+    "body, status, category",
+    [
+        (b'{"error":{"message":"down"}}', 503, "server"),
+        (b"not json", 200, "response"),
+        (b'{"data":[]}', 200, "response"),
+    ],
+)
+def test_models_details_keeps_the_scoped_ids_when_the_catalog_fails(body, status, category):
+    transport = FakeTransport()
+    transport.add_json(OFFICIAL_MODELS, model_payload("model-a"))
+    transport.add(OFFICIAL_CATALOG, body, status=status)
+
+    result = make_client(transport).list_models(details=True)
+
+    assert result["ok"] is True
+    assert result["model_ids"] == ["model-a"]
+    assert result["catalog"]["ok"] is False
+    assert result["catalog"]["error"]["category"] == category
+    assert "models" not in result
+    assert len(transport.calls) == 2
+
+
+def test_models_details_does_not_ask_the_catalog_when_discovery_fails():
+    transport = FakeTransport()
+    transport.add_json(OFFICIAL_MODELS, {"error": {"message": "no"}}, status=401)
+
+    with pytest.raises(gateway.RequestError):
+        make_client(transport).list_models(details=True)
+    assert len(transport.calls) == 1
+
+
+def test_diagnose_never_asks_the_public_catalog():
+    transport = FakeTransport()
+    transport.add("https://llm.kubetee.ai/health/liveness")
+    transport.add("https://llm.kubetee.ai/health/readiness")
+    transport.add_json(OFFICIAL_MODELS, model_payload("model-a"))
+
+    make_client(transport).diagnose()
+
+    assert OFFICIAL_CATALOG not in [call.request.full_url for call in transport.calls]
+
+
+def test_gateway_documents_describe_the_probe_and_the_status_codes_as_built():
+    documents = {
+        name: (REPO_ROOT / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
+        for name in SKILL_NAMES
+    }
+    cap = str(gateway.DEFAULT_PROBE_MAX_TOKENS)
+    for name in ("kubetee-gateway-quickstart", "kubetee-request-troubleshooting"):
+        assert "20 tokens" not in documents[name]
+        assert f"{cap} tokens" in documents[name]
+        assert "--max-tokens" in documents[name]
+        assert "cap_reached_before_answer" in documents[name]
+    troubleshooting = documents["kubetee-request-troubleshooting"]
+    assert "model unavailable to this key" not in troubleshooting
+    assert "| 400 or 422 `invalid_request` | A model name the gateway does not know" in (
+        troubleshooting
+    )
+    assert "blocked" in troubleshooting
+    discovery = documents["kubetee-model-discovery"]
+    assert "selected metadata" not in discovery
+    assert "models --details" in discovery
+    assert "kubetee_gateway.py catalog" in discovery and "sends no key" in discovery
+    for field in ("mode", "max_input_tokens", "input_cost_per_token"):
+        assert f"`{field}`" in discovery
+
+
+@pytest.mark.parametrize(
+    "published, printed",
+    [
+        (1048576.0, 1048576),
+        (512.0, 512),
+        (512, 512),
+        (0.0, 0),
+        (None, None),
+        (512.5, None),
+        (-1.0, None),
+        (True, None),
+        ("512", None),
+    ],
+)
+def test_catalog_token_windows_accept_whole_floats_only(published, printed):
+    transport = FakeTransport()
+    transport.add_json(OFFICIAL_MODELS, model_payload("model-a"))
+    transport.add_json(
+        OFFICIAL_CATALOG,
+        [catalog_entry("model-a", max_input_tokens=published, max_output_tokens=published)],
+    )
+
+    row = make_client(transport).list_models(details=True)["models"][0]
+
+    assert row["max_input_tokens"] == printed and row["max_output_tokens"] == printed
+    assert not isinstance(row["max_input_tokens"], (bool, float))
+
+
+@pytest.mark.parametrize("literal", ["NaN", "Infinity", "1e999"])
+def test_catalog_with_a_non_finite_number_is_a_failed_catalog_not_a_value(literal):
+    transport = FakeTransport()
+    transport.add_json(OFFICIAL_MODELS, model_payload("model-a"))
+    body = '[{"model_group":"model-a","max_input_tokens":' + literal + "}]"
+    transport.add(OFFICIAL_CATALOG, body.encode())
+
+    result = make_client(transport).list_models(details=True)
+
+    assert result["catalog"]["ok"] is False and "models" not in result
+
+
+def test_published_prices_keep_the_catalog_numbers_including_zero():
+    transport = FakeTransport()
+    transport.add_json(OFFICIAL_MODELS, model_payload("model-a"))
+    transport.add(
+        OFFICIAL_CATALOG,
+        b'[{"model_group":"model-a","input_cost_per_token":1.2250000000000001e-6,'
+        b'"output_cost_per_token":0.0}]',
+    )
+
+    row = make_client(transport).list_models(details=True)["models"][0]
+
+    assert row["input_cost_per_token"] == 1.2250000000000001e-6
+    assert row["output_cost_per_token"] == 0.0
+
+
+def test_catalog_command_needs_no_key_and_sends_none():
+    transport = FakeTransport()
+    transport.add_json(OFFICIAL_CATALOG, [catalog_entry("model-a"), catalog_entry("model-b")])
+    output = io.StringIO()
+
+    # A key in the environment is not read for this command.
+    for environ in ({}, {"KUBETEE_API_KEY": "unit-test-key"}):
+        transport.add_json(OFFICIAL_CATALOG, [catalog_entry("model-a"), catalog_entry("model-b")])
+        status = gateway.main(["catalog"], environ=environ, transport=transport, stdout=output)
+        assert status == 0
+    result = json.loads(output.getvalue().splitlines()[0])
+
+    assert result["key_sent"] is False and result["model_count"] == 2
+    assert result["models"][0] == {
+        "id": "model-a",
+        "listed": True,
+        "mode": "chat",
+        "max_input_tokens": 1000,
+        "max_output_tokens": 100,
+        "input_cost_per_token": 1e-07,
+        "output_cost_per_token": 2e-07,
+    }
+    for call in transport.calls:
+        assert call.request.full_url == OFFICIAL_CATALOG
+        assert call.request.get_header("Authorization") is None
+    assert "must-not-escape" not in output.getvalue()
+
+
+@pytest.mark.parametrize(
+    "arguments", [["models"], ["models", "--details"], ["diagnose"], ["complete", "--model", "m"]]
+)
+def test_every_other_command_still_refuses_to_run_without_a_key(arguments):
+    transport = FakeTransport()
+    output = io.StringIO()
+
+    status = gateway.main(arguments, environ={}, transport=transport, stdout=output)
+
+    assert status == 2
+    assert json.loads(output.getvalue())["error"]["category"] == "configuration"
+    assert transport.calls == []
+
+
+def test_a_keyless_client_cannot_build_an_authenticated_request():
+    transport = FakeTransport()
+    client = gateway.GatewayClient(None, transport=transport)
+
+    for operation in (client.list_models, lambda: client.complete("m"), lambda: client.stream("m")):
+        with pytest.raises(gateway.ConfigError):
+            operation()
+    assert transport.calls == []
+
+
+def test_stream_ends_at_the_overall_deadline_without_a_retry():
+    chunks = [b'data: {"choices":[{"delta":{"content":"a"}}]}\n\n'] * 5
+    transport = fed_transport(chunks)
+    ticks = iter([0.0, 1.0, gateway.STREAM_DEADLINE_SECONDS + 1.5, 9999.0, 9999.0])
+
+    with pytest.raises(gateway.RequestError) as caught:
+        make_client(transport, clock=lambda: next(ticks)).stream("model")
+
+    assert caught.value.category == "timeout"
+    assert "overall deadline" in caught.value.message
+    assert len(transport.calls) == 1
+
+
+def test_stream_prints_a_bounded_number_of_times_and_complete_counts():
+    total = gateway.MAX_PRINTED_TIMES + 10
+    chunks = [b'data: {"choices":[{"delta":{"content":"a"}}]}\n\n'] * total
+    chunks.append(b"data: [DONE]\n\n")
+    ticks = iter(float(index) / 100 for index in range(10_000))
+
+    result = make_client(fed_transport(chunks), clock=lambda: next(ticks)).stream("model")
+
+    assert result["ok"] is True
+    assert result["delta_count"] == total and result["arrival_bursts"] == total + 1
+    for name in ("batch_times", "event_times", "delta_times"):
+        assert len(result[name]) == gateway.MAX_PRINTED_TIMES
+    assert result["times_truncated"] is True
+    assert result["first_delta_time"] < result["last_delta_time"]
+    assert result["last_delta_time"] > result["delta_times"][-1]

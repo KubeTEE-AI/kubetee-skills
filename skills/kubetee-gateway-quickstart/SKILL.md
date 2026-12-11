@@ -5,7 +5,7 @@ license: MIT
 compatibility: Python 3.10+ with TLS 1.3; KubeTEE OpenAI-compatible client gateway
 metadata:
   author: KubeTEE-AI
-  version: "0.1.1"
+  version: "0.2.0"
 allowed-tools: Read, Glob, Grep
 permissions:
   - "environment: KUBETEE_API_KEY and KUBETEE_BASE_URL"
@@ -40,7 +40,7 @@ Run commands from this skill directory. The client emits one compact JSON object
    python3 scripts/kubetee_gateway.py models
    ```
 
-   Select an exact entry in `model_ids` yourself. An empty list, guessed alias, remembered alias, or model from another key is not a selection. If `model_ids` is empty or the required scoped ID is missing, request access from the service owner; never choose an arbitrary fallback.
+   Add `--details` to also see each ID's published mode, token window and per-token prices (a second, keyless request to the public catalog). Select an exact entry in `model_ids` yourself. An empty list, guessed alias, remembered alias, or model from another key is not a selection. If `model_ids` is empty or the required scoped ID is missing, request access from the service owner; never choose an arbitrary fallback.
 
 3. Only after the user explicitly approves a billable synthetic probe and supplies the exact model ID:
 
@@ -48,7 +48,7 @@ Run commands from this skill directory. The client emits one compact JSON object
    python3 scripts/kubetee_gateway.py complete --model EXACT_SCOPED_ID
    ```
 
-   The request is fixed to a synthetic prompt and at most 20 tokens. There are no automatic retries or resubmissions. A timeout or rejected payment does not authorize trying again.
+   The request is a fixed synthetic prompt that asks for one word, capped at 512 tokens. The model stops when the word is written, so a model that answers directly uses a few tokens. A reasoning model spends tokens on reasoning first: the cap leaves room for that and for the answer. If `cap_reached_before_answer` is `true`, the cap was spent before any answer text; `content_empty: true` then says nothing about the model. Ask the user before repeating with a larger `--max-tokens N` (at most 2048), or use `--max-tokens` with a smaller number to bound the cost further. There are no automatic retries or resubmissions. A timeout or rejected payment does not authorize trying again.
 
 4. If streaming behavior is the specific goal, make that separately approved request:
 
@@ -56,7 +56,7 @@ Run commands from this skill directory. The client emits one compact JSON object
    python3 scripts/kubetee_gateway.py stream --model EXACT_SCOPED_ID
    ```
 
-   This uses SSE plus `stream_options.include_usage`. `STREAMING` requires more than one observed arrival burst; one burst is `INCONCLUSIVE`, not proof of incremental delivery.
+   This uses SSE plus `stream_options.include_usage`, with the same prompt and cap. Reasoning deltas count as streamed output, like answer deltas. `STREAMING` requires more than one observed arrival burst; one burst is `INCONCLUSIVE`, not proof of incremental delivery.
 
 ## Output handling
 

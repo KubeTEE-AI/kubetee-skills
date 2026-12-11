@@ -5,7 +5,7 @@ license: MIT
 compatibility: Python 3.10+ with TLS 1.3; KubeTEE OpenAI-compatible client gateway
 metadata:
   author: KubeTEE-AI
-  version: "0.1.1"
+  version: "0.1.2"
 allowed-tools: Read, Glob, Grep
 permissions:
   - "environment: KUBETEE_API_KEY and KUBETEE_BASE_URL"
@@ -85,7 +85,7 @@ Run commands from this skill directory. Each command prints one compact JSON obj
 
 - `GET /v1/videos` (listing jobs) returns 404. Keep the `video_id`; there is no way to look it up later.
 - A 404 on status or download means an unknown or expired ID, not a retry signal.
-- An `invalid_request` error on `video-status` or `video-wait` means the status request itself was rejected. First check that the ID is exact and complete: a mistyped or cut-off ID gives the same error. It charged nothing and does not show that the job failed, so never create a new job because of it.
+- An `invalid_request` error on `video-status` or `video-wait` means the status request itself was rejected. First check that the ID is exact and complete: a mistyped or cut-off ID gives the same error. The status request charged nothing, so never create a new job because of it. Each command is a separate run that cannot tell which IDs it created, so through the command line a job the service rejected after accepting it shows as this same `invalid_request` error on the status check, with the service's message. If the ID is exactly the `video_id` that `video-create` printed, read the message as the job's failure and show it to the user: that job was charged when it was accepted.
 - A timeout or transport error after `video-create` leaves the outcome unknown: the job may exist and be billed. Report it; do not submit again without a new approval.
 - A `failed` job carries a sanitized message in `error`. `rejected_after_acceptance: true` is reported only when the service resolved the ID and returned the job's own error in place of the job; show the message to the user. The job was charged when it was accepted, so correct the request and get a new approval before creating another. Whether a failed job is refunded is decided by the service; check the account's spend instead of assuming.
 - Do not use backend, pod, model-management, or gateway-administration routes.

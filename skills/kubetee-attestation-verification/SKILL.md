@@ -4,7 +4,7 @@ description: Audit public KubeTEE AMD SEV-SNP v2 attestation evidence.
 license: MIT
 metadata:
   author: KubeTEE-AI
-  version: "0.3.0"
+  version: "0.3.1"
 compatibility: Python 3.10+ on POSIX with TLS 1.3; Rust 1.88+; source-built verifier
 allowed-tools: Read, Glob, Grep
 permissions:
@@ -20,6 +20,10 @@ Audit one caller-nonce-bound public AMD SEV-SNP capture using the
 inference-output, or full-system
 verifier. All public inputs are unauthenticated until the source-built verifier
 checks them; the Python input guard alone is not attestation.
+
+**What is verified: the gateway, not a model.** The audit covers the
+confidential VM that serves the public gateway `llm.kubetee.ai`. It does not
+verify an individual model, which model answered a request, or any answer.
 
 ## When to use
 
@@ -38,13 +42,16 @@ authenticity, live service benchmarking, or gateway administration.
 - POSIX Python 3.10+ using an OpenSSL runtime with TLS 1.3. Secure local
   capture/state uses anchored descriptors, NOFOLLOW, owner checks and atomic
   same-directory replacement; it is intentionally unavailable on Windows.
+- Git, to fetch the pinned verifier source.
 - Rust/Cargo 1.88+ to build the verifier. There is no published installer or
   prebuilt binary in this contract; the build needs crates.io dependency access.
   A working C compiler and CMake are required for the native `aws-lc-sys`
   dependency. `crypto_nossl`/`rust_crypto` avoid an OpenSSL development package;
   this is not a full pure-Rust build.
-- A caller-chosen capture location and separate owner-private state directory,
-  both outside this repository.
+- A caller-chosen work directory for the verifier source and build, a capture
+  location and a separate owner-private state directory, all outside the
+  installed skill directory and outside any repository. Updating the skill
+  replaces the skill directory, so nothing kept there survives.
 - Review [the exact verification runbook](references/verification-runbook.md).
 
 Verifier source:
@@ -64,9 +71,10 @@ shell or substitute another verifier version.
 
 ## Procedure
 
-Run from this skill directory and invoke every runbook command with `terminal`.
-Each terminal call is a new shell: write literal paths and values where the
-runbook shows `$RUN`, `$STATE`, `$NONCE` or a floor, since a variable set in
+Run from this skill directory and invoke every runbook command with your shell
+tool (the tool your agent uses to run a command, whatever its name).
+Each shell tool call is a new shell: write literal paths and values where the
+runbook shows `$WORK`, `$RUN`, `$STATE`, `$NONCE` or a floor, since a variable set in
 one call is gone in the next.
 
 1. **Build and inspect the pinned source.** Follow runbook steps 1-2. Confirm
@@ -114,7 +122,9 @@ one call is gone in the next.
    every verifier invocation as `--min-revision` and
    `--min-reference-version`. This is mandatory, not an optional historical
    hint. Require the verifier process's actual exit code 0 in its separate
-   terminal result before any helper verdict or acceptance command.
+   shell tool result before any helper verdict or acceptance command. Run the
+   runbook's `ear_token` check first: it prints whether `appraisal.ear_token`
+   is present, which selects the verifier command.
 6. **Check and accept the same result.** Run bound-input `verdict` for a
    report-only check, then `accept` with the identical inputs after exit 0.
    Both also take collect's `tls_leaf.der` and `manifest.json`. Every bound

@@ -5,7 +5,7 @@ license: MIT
 compatibility: Python 3.10+ with TLS 1.3; KubeTEE OpenAI-compatible client gateway
 metadata:
   author: KubeTEE-AI
-  version: "0.1.1"
+  version: "0.1.2"
 allowed-tools: Read, Glob, Grep
 permissions:
   - "environment: KUBETEE_API_KEY and KUBETEE_BASE_URL"
@@ -59,7 +59,7 @@ Run commands from this skill directory. Each command prints one compact JSON obj
 
    The request is `POST /v1/images/edits` as multipart form data: fields `model`, `prompt`, `n`, and one `image` file part per input. Inputs are local PNG, JPEG or WebP files. Each must be a regular file whose content matches its extension; anything else is refused before the request.
 
-3. Read the result. Each entry in `images` has the `path` written, `format`, `bytes` and `sha256`. Files are named from `--prefix` (default `image` or `edit`), the image's index and the extension of the decoded format, `png` or `jpg`, and are never overwritten. Before sending, the client checks that no name it could write (either extension, for every requested image) exists in the directory, and refuses the request if one does: use an empty directory or a new prefix.
+3. Read the result. Each entry in `images` has the `path` written, `format`, `bytes` and `sha256`. Files are named from `--prefix` (default `image` or `edit`), the image's index and the extension of the decoded format, `png` or `jpg`, and are never overwritten. Before sending, the client checks that no name it could write (either extension, for every requested image) exists in the directory, and refuses the request if one does: use an empty directory or a new prefix. At most the requested number of images is written: if the service returns more, the extra ones are not written and `extra_images_skipped` gives their number.
 
 ## Large responses
 

@@ -7,19 +7,26 @@ This file distinguishes source compatibility from an actually published client a
 | Package | Version | Runtime target | Source status | Hub publication | Client installation read-back |
 |---|---|---|---|---|---|
 | `kubetee-gateway-quickstart` | 0.1.0 | OpenAI-compatible KubeTEE client gateway | Released | On the production Skills Hub | Not performed |
-| `kubetee-gateway-quickstart` | 0.1.1 | OpenAI-compatible KubeTEE client gateway | In development | Pending exact-digest approval | Not performed |
+| `kubetee-gateway-quickstart` | 0.1.1 | OpenAI-compatible KubeTEE client gateway | Released | On the production Skills Hub | Not performed |
+| `kubetee-gateway-quickstart` | 0.2.0 | OpenAI-compatible KubeTEE client gateway | In development | Pending exact-digest approval | Not performed |
 | `kubetee-model-discovery` | 0.1.0 | Client-scoped LiteLLM model list | Released | On the production Skills Hub | Not performed |
-| `kubetee-model-discovery` | 0.1.1 | Client-scoped LiteLLM model list | In development | Pending exact-digest approval | Not performed |
+| `kubetee-model-discovery` | 0.1.1 | Client-scoped LiteLLM model list | Released | On the production Skills Hub | Not performed |
+| `kubetee-model-discovery` | 0.2.0 | Client-scoped LiteLLM model list | In development | Pending exact-digest approval | Not performed |
 | `kubetee-request-troubleshooting` | 0.1.0 | LiteLLM chat completion and streaming diagnostics | Released | On the production Skills Hub | Not performed |
-| `kubetee-request-troubleshooting` | 0.1.1 | LiteLLM chat completion and streaming diagnostics | In development | Pending exact-digest approval | Not performed |
+| `kubetee-request-troubleshooting` | 0.1.1 | LiteLLM chat completion and streaming diagnostics | Released | On the production Skills Hub | Not performed |
+| `kubetee-request-troubleshooting` | 0.2.0 | LiteLLM chat completion and streaming diagnostics | In development | Pending exact-digest approval | Not performed |
 | `kubetee-attestation-verification` | 0.2.0 | `kubetee.attestation.v2` and the independent KubeTEE verifier | Released | On the production Skills Hub since 2026-11-30 | Not performed |
-| `kubetee-attestation-verification` | 0.3.0 | `kubetee.attestation.v2` and the independent KubeTEE verifier | In development | Pending exact-digest approval | Not performed |
+| `kubetee-attestation-verification` | 0.3.0 | `kubetee.attestation.v2` and the independent KubeTEE verifier | Released | On the production Skills Hub | Not performed |
+| `kubetee-attestation-verification` | 0.3.1 | `kubetee.attestation.v2` and the independent KubeTEE verifier | In development | Pending exact-digest approval | Not performed |
 | `kubetee-video-generation` | 0.1.0 | OpenAI-style videos API (create, poll, download) | Released | On the production Skills Hub since 2026-12-11 | Not performed |
-| `kubetee-video-generation` | 0.1.1 | OpenAI-style videos API (create, poll, download) | In development | Pending exact-digest approval | Not performed |
+| `kubetee-video-generation` | 0.1.1 | OpenAI-style videos API (create, poll, download) | Superseded by 0.1.2 | Not published; to be withdrawn | Not performed |
+| `kubetee-video-generation` | 0.1.2 | OpenAI-style videos API (create, poll, download) | In development | Pending exact-digest approval | Not performed |
 | `kubetee-image-generation` | 0.1.0 | OpenAI-style image generation and edit API | Released | On the production Skills Hub since 2026-12-11 | Not performed |
-| `kubetee-image-generation` | 0.1.1 | OpenAI-style image generation and edit API | In development | Pending exact-digest approval | Not performed |
+| `kubetee-image-generation` | 0.1.1 | OpenAI-style image generation and edit API | Superseded by 0.1.2 | Not published; to be withdrawn | Not performed |
+| `kubetee-image-generation` | 0.1.2 | OpenAI-style image generation and edit API | In development | Pending exact-digest approval | Not performed |
 | `kubetee-decisions` | 0.1.0 | Decision routes `/v1/systemone` and `/v1/decisions` | Released | On the production Skills Hub since 2026-12-11 | Not performed |
-| `kubetee-decisions` | 0.1.1 | Decision routes `/v1/systemone` and `/v1/decisions` | In development | Pending exact-digest approval | Not performed |
+| `kubetee-decisions` | 0.1.1 | Decision routes `/v1/systemone` and `/v1/decisions` | Superseded by 0.1.2 | Not published; to be withdrawn | Not performed |
+| `kubetee-decisions` | 0.1.2 | Decision routes `/v1/systemone` and `/v1/decisions` | In development | Pending exact-digest approval | Not performed |
 
 The four published versions were put on the production Skills Hub before this
 file recorded publications, so their source commit, package SHA-256, Hub index
@@ -41,6 +48,54 @@ error; image output names are checked before the billable request; a streamed
 decision request is refused; input files must be regular files whose content
 matches their image type; and the three packages declare the same file
 permissions, because they carry the same client.
+
+## Changes after the end-to-end test of 2026-12-11
+
+A tester followed each of the seven `SKILL.md` files with a customer key. The
+gateway packages 0.1.1 and attestation 0.3.0 are marked released because the
+Hub's public skill list named those versions on that day. The versions below
+fix what the test found.
+
+Gateway packages 0.2.0 (`kubetee-gateway-quickstart`, `kubetee-model-discovery`,
+`kubetee-request-troubleshooting`; one shared client):
+
+- The synthetic probe is capped at 512 tokens, not 20, and takes
+  `--max-tokens N` (1 to 2048). With 20 tokens a reasoning model spent the whole
+  cap on reasoning and returned no answer. The result says so with
+  `cap_reached_before_answer`.
+- `stream` reads what each arrival delivers. Before, it waited for a full read
+  buffer, so a short stream always counted as one burst and was reported
+  `INCONCLUSIVE`. The result also carries `finish_reason`. Reasoning deltas
+  count as streamed output, as they did before.
+- `models --details` adds, for each ID of the key, the mode, token window and
+  per-token prices that the public catalog publishes, read without the key.
+  Plain `models` still prints IDs only, and the document no longer says
+  otherwise.
+- `catalog` prints the same fields for every published model. It needs no
+  key and sends none.
+- The stream probe ends after 300 seconds overall and prints at most 64
+  entries of each time list.
+- The troubleshooting table says that an unknown model name answers 400 and a
+  blocked or out-of-scope model 403; 404 is a wrong route or resource ID.
+
+Attestation 0.3.1 changes instructions only (same helper, verifier pin and
+lock): commands run with "your shell tool" in place of a tool name, Git is a
+listed prerequisite, the verifier is cloned and built in a work directory
+outside the installed skill, the runbook gives the command that prints whether
+`appraisal.ear_token` is present, and the document states that the audit
+covers the gateway and not an individual model.
+
+Generation and decision packages 0.1.2 (0.1.1 was not published):
+
+- Images returned beyond the requested count are not written, and
+  `extra_images_skipped` reports their number.
+- A decision request with a key outside the documented ones is refused before
+  sending.
+- The decisions document describes `score` as the number returned, which can
+  be a fraction, and says that `confidence` and `legend` are passed through
+  with no confirmed meaning.
+- The video document says that, through the command line, a job rejected after
+  acceptance shows as a request error on the status check.
 
 ## Client support boundaries
 
