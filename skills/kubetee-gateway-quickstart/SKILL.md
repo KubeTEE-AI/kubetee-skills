@@ -56,7 +56,7 @@ Run commands from this skill directory. The client emits one compact JSON object
    python3 scripts/kubetee_gateway.py stream --model EXACT_SCOPED_ID
    ```
 
-   This uses SSE plus `stream_options.include_usage`, with the same prompt and cap. Reasoning deltas count as streamed output, like answer deltas. `STREAMING` requires more than one observed arrival burst; one burst is `INCONCLUSIVE`, not proof of incremental delivery.
+   This uses SSE plus `stream_options.include_usage`, with the same cap and a synthetic prompt that asks for a longer answer (the numbers 1 to 100), because a one-word answer cannot show how it was delivered; it costs a few hundred output tokens at most. Reasoning deltas count as streamed output, like answer deltas. The verdict in `stream_classification` rests on when the deltas arrived, counted from the moment the request was sent, not on the number of chunks read: `STREAMING` when at least 8 deltas arrived at 4 or more distinct times with the first and the last at least 0.3 seconds apart; `BUFFERED` when at least 8 deltas arrived within 0.05 seconds of each other after a wait of at least 1 second; `INCONCLUSIVE` otherwise, including an answer too short to tell. `delta_spread_seconds`, `distinct_delta_arrivals`, `first_delta_time` and `last_delta_time` give the measurement.
 
 ## Output handling
 

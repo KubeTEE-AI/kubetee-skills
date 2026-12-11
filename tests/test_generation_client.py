@@ -1908,3 +1908,16 @@ def test_the_price_step_still_reports_an_unlisted_model_without_sending_anything
     result = strict_client(transport, key=None).price("image", "acme/unpriced")
 
     assert (result["listed"], result["usd_per_image"]) == (False, None)
+
+
+@pytest.mark.parametrize("name", SKILLS)
+def test_documents_say_an_unpriced_model_is_refused_as_the_client_does(name):
+    document = (REPO_ROOT / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
+
+    assert "If `listed` is false, the list at" in document
+    assert "use a model that list prices" in document
+    assert "Submit only if the user accepts an unknown cost" not in document
+    if name == "kubetee-video-generation":
+        assert "never makes the client submit a job for a model the list does not price" in document
+    else:
+        assert "--approve-unpublished-price" not in document
