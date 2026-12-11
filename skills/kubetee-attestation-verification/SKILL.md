@@ -22,7 +22,7 @@ verifier. All public inputs are unauthenticated until the source-built verifier
 checks them; the Python input guard alone is not attestation.
 
 **What is verified: the gateway, not a model.** The audit covers the
-confidential VM that serves the public gateway `llm.kubetee.ai`. It does not
+confidential VM that serves the public KubeTEE gateway. It does not
 verify an individual model, which model answered a request, or any answer.
 
 ## When to use
@@ -127,7 +127,8 @@ one call is gone in the next.
    is present, which selects the verifier command.
 6. **Check and accept the same result.** Run bound-input `verdict` for a
    report-only check, then `accept` with the identical inputs after exit 0.
-   Both also take collect's `tls_leaf.der` and `manifest.json`. Every bound
+   Both also take the TLS leaf and the manifest that `collect` wrote, as
+   `--tls-leaf` and `--manifest` (the runbook gives the paths). Every bound
    file (request, evidence, reference, registry and leaf) must match the exact
    size and SHA-256 that `collect` recorded in its manifest. Both refuse a
    capture that version 0.2.0 collected, because 0.2.0 read the leaf in a
@@ -138,9 +139,9 @@ one call is gone in the next.
    quote-bound key in the evidence: the SHA-256 of its SubjectPublicKeyInfo
    must equal both the SHA-256 of the key in the evidence's report-data
    statement (`pkix_pubkey_b64url`, which the verifier checks against the
-   quote) and the keyset's `spki_sha256` for `llm.kubetee.ai`. The helper
+   quote) and the keyset's `spki_sha256` for llm.kubetee.ai. The helper
    cannot see which leaf the verifier read, so give the verifier that same
-   `$RUN/tls_leaf.der`. Both require the report's anti-rollback, policy and
+   collected TLS leaf file. Both require the report's anti-rollback, policy and
    TCB lines to name the captured documents' own versions and values.
    `verdict` never changes state. `accept` reruns the guard and exact report
    coverage, binds request/evidence/reference/registry/TLS-leaf/report hashes
@@ -260,8 +261,9 @@ manifests, reports, measurements, CHIP_ID values, or live fixtures.
   how to recognize a wrong floor (for example one a forged registry set in
   0.2.0) and bootstrap again with verified floors, losing the accepted nonce
   history.
-- The reference checks are strict: `snp.policy` must have exactly its six
-  published keys and `snp.tcb` exactly its five, so if the signed document
+- The reference checks are strict: the `policy` object under `snp` must have
+  exactly its six published keys and the `tcb` object under `snp` exactly its
+  five, so if the signed document
   gains a key every client at this version fails until updated. A CDN edge
   still serving an older reference after a newer one was accepted gives a
   transient `reference-anti-rollback` FAIL; collect again rather than
