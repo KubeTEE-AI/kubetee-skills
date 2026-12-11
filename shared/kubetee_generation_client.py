@@ -36,7 +36,6 @@ VIDEO_MODEL = "minimaxai/minimax-h3-tee"
 IMAGE_MODEL = "minimaxai/minimax-h3-image-tee"
 DECISION_MODEL = "decisionmodels/reax-1.4-tee"
 MIN_VIDEO_SECONDS = 4.0
-VIDEO_TASKS = {"first-last-frame": "fl2va", "reference": "ref2va"}
 REFERENCE_FIELD = "input_references"
 REFUSED_DECISION_FIELDS = ("images", "assets", "audio", "videos")
 # These are this helper's own safety bounds, not service limits.
@@ -506,6 +505,8 @@ class GenerationClient:
                 message = error
             elif isinstance(error, dict) and error.get("message"):
                 message = error["message"]
+                if isinstance(error.get("param"), str) and error["param"]:
+                    message = f"{message} (param: {error['param']})"
         except (UnicodeDecodeError, ValueError):
             pass
         status = reply.status
@@ -624,6 +625,7 @@ class GenerationClient:
             error = {"message": self._safe(error.get("message") or "video job failed")}
         elif error is not None:
             error = {"message": self._safe(error)}
+        usage = value.get("usage") if isinstance(value.get("usage"), dict) else {}
         try:
             video_id = _valid_video_id(value.get("id"))
         except UsageError as exc:
@@ -641,6 +643,7 @@ class GenerationClient:
             "created_at": _count(value.get("created_at")),
             "completed_at": _count(value.get("completed_at")),
             "expires_at": _count(value.get("expires_at")),
+            "duration_seconds": _number(usage.get("duration_seconds")),
             "error": error,
         }
 
@@ -651,23 +654,12 @@ class GenerationClient:
         *,
         approved_cost_usd: float | None = None,
         approve_unpublished_price: bool = False,
-        mode: str = "text",
         references: Sequence[Upload] = (),
         size: str | None = None,
         aspect_ratio: str | None = None,
     ) -> dict[str, Any]:
         text = _valid_prompt(prompt)
         duration = _valid_seconds(seconds)
-        if mode not in {"text", *VIDEO_TASKS}:
-            raise UsageError("mode must be text, first-last-frame or reference")
-        if mode == "text" and references:
-            raise UsageError("text mode takes no reference file")
-        if mode == "first-last-frame" and not 1 <= len(references) <= 2:
-            raise UsageError(
-                "first-last-frame mode takes the first frame, then optionally the last"
-            )
-        if mode == "reference" and not references:
-            raise UsageError("reference mode needs at least one reference image")
         if size is not None and _SIZE.fullmatch(size) is None:
             raise UsageError("size must look like WIDTHxHEIGHT")
         if aspect_ratio is not None and _ASPECT_RATIO.fullmatch(aspect_ratio) is None:
@@ -690,8 +682,6 @@ class GenerationClient:
             fields.append(("size", size))
         if aspect_ratio is not None:
             fields.append(("aspect_ratio", aspect_ratio))
-        if mode in VIDEO_TASKS:
-            fields.append(("extra_params", json.dumps({"task": VIDEO_TASKS[mode]})))
         body, content_type = encode_multipart(
             fields, [(REFERENCE_FIELD, upload) for upload in references]
         )
@@ -704,7 +694,6 @@ class GenerationClient:
                 "submitted": True,
                 "requested_seconds": duration,
                 "estimated_cost_usd": estimate,
-                "mode": mode,
                 "reference_count": len(references),
             }
         )
@@ -875,18 +864,24 @@ class GenerationClient:
         if not isinstance(answers, expected) or not answers:
             raise ResponseError(f"{route} response must contain nonempty answers")
         usage = value.get("usage") if isinstance(value.get("usage"), dict) else {}
+        # Only the coverage marker is read from provenance; nothing else is reported.
+        provenance = value.get("provenance")
+        coverage = provenance.get("coverage") if isinstance(provenance, dict) else None
         result = {
             "ok": True,
             "operation": "decide",
             "route": route,
             "http_status": reply.status,
             "call_id": self._call_id(reply),
-            "model": self._safe(value["model"], limit=128) if value.get("model") else None,
+            # The service's own name for the model; it need not equal the requested ID.
+            "response_model": (
+                self._safe(value["model"], limit=128) if value.get("model") else None
+            ),
             "question_count": len(payload["questions"]),
             "answer_count": len(answers),
             "answers": answers,
             "usage": {key: _count(usage.get(key)) for key in ("input_tokens", "output_tokens")},
-            "coverage": self._safe(value["coverage"], limit=64) if "coverage" in value else None,
+            "coverage": self._safe(coverage, limit=64) if isinstance(coverage, str) else None,
         }
         result["partial_coverage"] = result["coverage"] == "partial"
         return result
@@ -967,7 +962,6 @@ def _parser() -> argparse.ArgumentParser:
     create.add_argument("--seconds", required=True, type=float)
     create.add_argument("--approved-cost-usd", type=float)
     create.add_argument("--approve-unpublished-price", action="store_true")
-    create.add_argument("--mode", default="text", choices=("text", *VIDEO_TASKS))
     create.add_argument("--reference", action="append", default=[], help="local image file")
     create.add_argument("--size", help="WIDTHxHEIGHT")
     create.add_argument("--aspect-ratio")
@@ -1017,7 +1011,6 @@ def _run(client: GenerationClient, arguments: argparse.Namespace) -> dict[str, A
             arguments.seconds,
             approved_cost_usd=arguments.approved_cost_usd,
             approve_unpublished_price=arguments.approve_unpublished_price,
-            mode=arguments.mode,
             references=load_uploads(arguments.reference),
             size=arguments.size,
             aspect_ratio=arguments.aspect_ratio,

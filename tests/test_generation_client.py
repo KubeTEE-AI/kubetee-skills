@@ -76,7 +76,21 @@ def make_client(transport, key=KEY, **kwargs):
 
 
 def video_object(status="queued", **overrides):
-    payload = {"id": "video_synthetic-1", "object": "video", "status": status, "seconds": "6"}
+    payload = {
+        "id": "video_synthetic-1",
+        "object": "video",
+        "status": status,
+        "created_at": 1700000000,
+        "completed_at": None,
+        "expires_at": None,
+        "error": None,
+        "progress": 0,
+        "remixed_from_video_id": None,
+        "seconds": "6",
+        "size": None,
+        "model": "minimaxai/minimax-h3-tee",
+        "usage": {"duration_seconds": 6.0},
+    }
     payload.update(overrides)
     return payload
 
@@ -241,59 +255,57 @@ def test_text_to_video_is_one_multipart_create_with_exact_fields():
     ]
     assert result["video_id"] == "video_synthetic-1"
     assert result["status"] == "queued"
+    assert (result["seconds"], result["size"], result["duration_seconds"]) == ("6", None, 6.0)
+    assert (result["progress"], result["created_at"], result["error"]) == (0, 1700000000, None)
     assert result["call_id"] == "call-1"
     assert result["estimated_cost_usd"] == 1.5
     assert result["submitted"] is True
 
 
-@pytest.mark.parametrize(
-    "mode, names, task",
-    [
-        ("first-last-frame", ["first.png", "last.jpg"], "fl2va"),
-        ("first-last-frame", ["first.png"], "fl2va"),
-        ("reference", ["a.png", "b.jpg", "c.webp"], "ref2va"),
-    ],
-)
-def test_reference_images_are_sent_as_ordered_file_parts(tmp_path, mode, names, task):
+@pytest.mark.parametrize("names", [["a.png"], ["a.png", "b.jpg", "c.webp"]])
+def test_reference_images_are_sent_as_ordered_file_parts_and_nothing_else(tmp_path, names):
     contents = [PNG + str(index).encode() for index in range(len(names))]
     paths = [write_image(tmp_path, name, content) for name, content in zip(names, contents)]
     transport = FakeTransport()
     transport.add_prices()
-    transport.add_json("POST", VIDEOS, video_object())
+    transport.add_json("POST", VIDEOS, video_object(size="768x768"))
 
     result = make_client(transport).video_create(
-        "p", 4, approved_cost_usd=1.0, mode=mode, references=generation.load_uploads(paths)
+        "p", 4, approved_cost_usd=1.0, references=generation.load_uploads(paths)
     )
 
     parts = multipart_parts(transport.calls[1][0])
-    files = [part for part in parts if part[1] is not None]
-    assert [name for name, _, _ in files] == ["input_references"] * len(names)
-    assert [content for _, _, content in files] == contents
-    assert ("extra_params", None, json.dumps({"task": task}).encode()) in parts
-    assert not any(str(tmp_path).encode() in part[2] for part in parts)
+    assert [name for name, _, _ in parts] == [
+        "model",
+        "prompt",
+        "seconds",
+        *["input_references"] * len(names),
+    ]
+    assert [content for _, filename, content in parts if filename] == contents
     assert str(tmp_path).encode() not in transport.calls[1][0].data
     assert result["reference_count"] == len(names)
+    assert result["size"] == "768x768"
 
 
-@pytest.mark.parametrize(
-    "mode, count",
-    [("text", 1), ("first-last-frame", 0), ("first-last-frame", 3), ("reference", 0), ("x", 0)],
-)
-def test_mode_and_reference_count_mismatches_are_refused_before_any_request(mode, count):
+def test_a_rejected_reference_upload_names_the_file_part_and_is_not_retried(tmp_path):
     transport = FakeTransport()
-    uploads = [generation.Upload(f"r{i}.png", "image/png", PNG) for i in range(count)]
+    transport.add_prices()
+    error = {
+        "message": "synthetic rejection",
+        "type": "invalid_request_error",
+        "param": "body.input_references.0",
+        "code": "400",
+    }
+    transport.add_json("POST", VIDEOS, {"error": error}, status=400)
+    uploads = generation.load_uploads([write_image(tmp_path, "a.png")])
 
-    error = error_of(
-        make_client(transport).video_create,
-        "p",
-        6,
-        approved_cost_usd=1.5,
-        mode=mode,
-        references=uploads,
+    caught = error_of(
+        make_client(transport).video_create, "p", 4, approved_cost_usd=1.0, references=uploads
     )
 
-    assert error.category == "usage"
-    assert transport.calls == []
+    assert (caught.category, caught.http_status) == ("invalid_request", 400)
+    assert caught.message == "synthetic rejection (param: body.input_references.0)"
+    assert transport.methods().count(("POST", VIDEOS)) == 1
 
 
 def test_upload_loader_accepts_only_bounded_nonempty_local_images(tmp_path, monkeypatch):
@@ -597,30 +609,21 @@ DECISIONS_BODY = {
     ],
 }
 SYSTEMONE_ANSWERS = {
-    "refund": {"type": "noul", "noul": 0.91},
-    "urgency": {
-        "type": "choice",
-        "choice": "high",
-        "confidence": 0.8,
-        "probabilities": {"low": 0.1, "high": 0.9},
-    },
-    "mood": {
-        "type": "score",
-        "score": 0.7,
-        "confidence": 0.6,
-        "legend": {"0": "calm", "1": "angry"},
-        "probabilities": {"0": 0.3, "1": 0.7},
-    },
+    "refund": {"type": "noul", "noul": 0.91, "probabilities": {"false": 0.09, "true": 0.91}},
+    "urgency": {"type": "choice", "choice": "high", "probabilities": {"low": 0.1, "high": 0.9}},
+    "mood": {"type": "score", "score": 0.7, "probabilities": {"0": 0.3, "1": 0.7}},
 }
 
 
-def test_systemone_request_pins_the_model_and_returns_answers_usage_and_coverage():
+@pytest.mark.parametrize("coverage, partial", [("all", False), ("partial", True)])
+def test_systemone_pins_the_model_and_reads_only_coverage_from_provenance(coverage, partial):
     url = f"{BASE}/systemone"
     transport = FakeTransport()
     reply = {
-        "model": "synthetic-model-name",
+        "model": "synthetic-served-name",
         "answers": SYSTEMONE_ANSWERS,
         "usage": {"input_tokens": 153, "output_tokens": 0},
+        "provenance": {"coverage": coverage, "synthetic_internal_key": "must-not-escape"},
     }
     transport.add_json("POST", url, reply, headers={"x-litellm-call-id": "call-9"})
 
@@ -630,29 +633,50 @@ def test_systemone_request_pins_the_model_and_returns_answers_usage_and_coverage
     assert request.get_header("Authorization") == f"Bearer {KEY}"
     assert json.loads(request.data) == {**SYSTEMONE_BODY, "model": "decisionmodels/reax-1.4-tee"}
     assert result["answers"] == SYSTEMONE_ANSWERS
-    assert result["answers"]["mood"]["legend"] == {"0": "calm", "1": "angry"}
     assert result["usage"] == {"input_tokens": 153, "output_tokens": 0}
-    assert result["coverage"] is None and result["partial_coverage"] is False
+    assert (result["coverage"], result["partial_coverage"]) == (coverage, partial)
+    assert result["response_model"] == "synthetic-served-name"
+    assert "provenance" not in result and "must-not-escape" not in json.dumps(result)
     assert (result["question_count"], result["answer_count"]) == (3, 3)
     assert len(transport.calls) == 1
 
 
-def test_decisions_route_returns_ordered_answers_and_flags_partial_coverage():
+@pytest.mark.parametrize("extra", [{}, {"coverage": "partial"}, {"provenance": "partial"}])
+def test_coverage_is_unknown_unless_provenance_reports_it(extra):
+    transport = FakeTransport()
+    transport.add_json("POST", f"{BASE}/systemone", {"answers": SYSTEMONE_ANSWERS, **extra})
+
+    result = make_client(transport).decide("systemone", SYSTEMONE_BODY, approve_billable=True)
+
+    assert result["coverage"] is None and result["partial_coverage"] is False
+    assert result["response_model"] is None
+
+
+def test_decisions_route_returns_ordered_answers_usage_and_no_coverage():
     url = f"{BASE}/decisions"
     answers = [
         {"type": "predicate", "name": "refund", "probability": 0.91},
         {"type": "choice", "name": "urgency", "choice": "high", "probabilities": []},
         {"type": "score", "name": "mood", "score": 0.7, "probabilities": []},
     ]
+    usage = {
+        "input_tokens": 153,
+        "input_tokens_details": {},
+        "output_tokens": 0,
+        "output_tokens_details": {},
+        "total_tokens": 153,
+    }
     transport = FakeTransport()
-    transport.add_json("POST", url, {"answers": answers, "coverage": "partial"})
+    transport.add_json(
+        "POST", url, {"model": "synthetic-served-name", "answers": answers, "usage": usage}
+    )
 
     result = make_client(transport).decide("decisions", DECISIONS_BODY, approve_billable=True)
 
     assert json.loads(transport.calls[0][0].data)["model"] == "decisionmodels/reax-1.4-tee"
     assert result["answers"] == answers
-    assert result["coverage"] == "partial" and result["partial_coverage"] is True
-    assert result["usage"] == {"input_tokens": None, "output_tokens": None}
+    assert result["coverage"] is None and result["partial_coverage"] is False
+    assert result["usage"] == {"input_tokens": 153, "output_tokens": 0}
 
 
 def test_decision_requests_need_approval_before_any_request():
@@ -789,8 +813,6 @@ def test_cli_quote_then_create_wait_and_download(tmp_path):
         "p",
         "--approved-cost-usd",
         "1.5",
-        "--mode",
-        "first-last-frame",
         "--reference",
         reference,
     ]
@@ -926,6 +948,8 @@ def test_video_document_states_the_cost_gate_and_the_api_facts():
         "never create it a second time",
     ):
         assert fact in document
+    for absent in ("extra_params", "fl2va", "ref2va", "first frame", "last frame"):
+        assert absent not in document
 
 
 def test_image_and_decision_documents_state_their_response_facts():
@@ -939,8 +963,13 @@ def test_image_and_decision_documents_state_their_response_facts():
     for fact in ("billed per image", "`POST /v1/images/generations`", "`POST /v1/images/edits`"):
         assert fact in image
     assert "tens of megabytes" in image and "Do not print, paste, or load" in image
-    for fact in ("`POST /v1/systemone`", "`POST /v1/decisions`", "text only", "`legend`"):
+    for fact in ("`POST /v1/systemone`", "`POST /v1/decisions`", "text only", "`response_model`"):
         assert fact in decisions
+    assert (
+        "confidence" not in decisions
+        and "legend" not in decisions
+        and "provenance" not in decisions
+    )
     assert "`partial_coverage: true`" in decisions and "still billed" in decisions
 
 

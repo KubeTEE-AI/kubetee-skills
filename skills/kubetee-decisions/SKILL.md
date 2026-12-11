@@ -88,13 +88,16 @@ Use `--route decisions` for the second shape. The command prints one compact JSO
 | Field | Meaning |
 |---|---|
 | `answers` | On `systemone`, an object with your question names; on `decisions`, a list in question order. |
-| yes/no | `noul` (systemone) or `probability` (decisions): the probability that the answer is yes. |
-| choice | `choice` is the selected value; `probabilities` gives every option; `confidence` may accompany it. |
-| score | `score` is a position on your scale; `legend` maps level indexes to your labels; `probabilities` and `confidence` may accompany it. |
+| yes/no | `systemone`: `noul` is the probability of yes, and `probabilities` gives `true` and `false`. `decisions`: `probability` is the probability of yes. |
+| choice | `choice` is the selected value; `probabilities` gives every option. |
+| score | `score` is a position on your scale; `probabilities` gives every level. |
 | `usage` | `input_tokens` and `output_tokens` as reported; `null` means not reported, not zero. |
-| `coverage` | `partial` (also `partial_coverage: true`) means the text was too long to be covered in full. |
+| `coverage` | `systemone` only: `all`, or `partial` (also `partial_coverage: true`) when the text was too long to be covered in full. `null` when not reported, as on `decisions`. |
+| `response_model` | The service's own name for the model. It is not the ID you requested; do not compare them. |
 
-Report probabilities as probabilities. Do not turn 0.55 into "yes" without saying so. When `partial_coverage` is true, tell the user the answer rests on partial coverage of a very long input and that the request was still billed; shortening or splitting the text is a new billable request that needs a new approval.
+An answer may carry further fields; treat any field not listed here as optional.
+
+Report probabilities as probabilities. Do not turn 0.55 into "yes" without saying so. When `partial_coverage` is true, tell the user the answer rests on partial coverage of a very long input and that the request was still billed. The `decisions` route reports no coverage, so use `systemone` when the text may be very long; shortening or splitting the text is a new billable request that needs a new approval.
 
 ## Pitfalls
 

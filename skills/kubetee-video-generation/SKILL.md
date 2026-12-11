@@ -1,6 +1,6 @@
 ---
 name: kubetee-video-generation
-description: Generate MiniMax H3 video through the KubeTEE gateway, with the cost approved first.
+description: Generate MiniMax H3 video from text or reference images on KubeTEE, cost approved first.
 license: MIT
 compatibility: Python 3.10+ with TLS 1.3; KubeTEE OpenAI-compatible client gateway
 metadata:
@@ -56,10 +56,11 @@ Run commands from this skill directory. Each command prints one compact JSON obj
    | Mode | Flags | Request sent |
    |---|---|---|
    | Text to video | none | `POST /v1/videos`, multipart fields `model`, `prompt`, `seconds` |
-   | First and last frame | `--mode first-last-frame --reference first.png [--reference last.png]` | the same, plus one `input_references` file part per image, first frame first |
-   | Reference images | `--mode reference --reference a.png [--reference b.jpg ...]` | the same, plus one `input_references` file part per image |
+   | Reference images | `--reference a.png [--reference b.jpg ...]` | the same, plus one `input_references` file part per image, in the order given |
 
-   Optional: `--size WIDTHxHEIGHT` and `--aspect-ratio 16:9`. Reference files are local PNG, JPEG or WebP images and are uploaded as file parts, never as paths or URLs.
+   Optional: `--size WIDTHxHEIGHT` and `--aspect-ratio 16:9`. Reference files are local PNG, JPEG or WebP images and are uploaded as file parts, never as paths or URLs. A reference the service cannot use is answered with 400 and a `param` such as `body.input_references.0` naming the file.
+
+   The create answer has `status: queued`, `seconds` as text, and `size` (null when the service did not report one).
 
 2. Poll until the job ends:
 

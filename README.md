@@ -10,7 +10,7 @@ Original, client-facing Agent Skills for using KubeTEE confidential inference se
 | `kubetee-model-discovery` | Enumerate the models available to a specific client key and choose using current evidence |
 | `kubetee-request-troubleshooting` | Diagnose authentication, routing, response, timeout, and streaming failures without exposing credentials |
 | `kubetee-attestation-verification` | Collect current public evidence and independently verify KubeTEE's `kubetee.attestation.v2` contract |
-| `kubetee-video-generation` | Generate MiniMax H3 video (text, first/last frame, reference images) after the user approved the current cost |
+| `kubetee-video-generation` | Generate MiniMax H3 video (from text or reference images) after the user approved the current cost |
 | `kubetee-image-generation` | Generate or edit images with MiniMax H3 Image and save the decoded files |
 | `kubetee-decisions` | Ask REAX-1.4 yes/no, choice and score questions about a text |
 
