@@ -14,6 +14,9 @@ This file distinguishes source compatibility from an actually published client a
 | `kubetee-request-troubleshooting` | 0.1.1 | LiteLLM chat completion and streaming diagnostics | In development | Pending exact-digest approval | Not performed |
 | `kubetee-attestation-verification` | 0.2.0 | `kubetee.attestation.v2` and the independent KubeTEE verifier | Released | On the production Skills Hub since 2026-11-30 | Not performed |
 | `kubetee-attestation-verification` | 0.3.0 | `kubetee.attestation.v2` and the independent KubeTEE verifier | In development | Pending exact-digest approval | Not performed |
+| `kubetee-video-generation` | 0.1.0 | OpenAI-style videos API (create, poll, download) | In development | Not published | Not performed |
+| `kubetee-image-generation` | 0.1.0 | OpenAI-style image generation and edit API | In development | Not published | Not performed |
+| `kubetee-decisions` | 0.1.0 | Decision routes `/v1/systemone` and `/v1/decisions` | In development | Not published | Not performed |
 
 The four published versions were put on the production Skills Hub before this
 file recorded publications, so their source commit, package SHA-256, Hub index
@@ -25,6 +28,11 @@ The three 0.1.1 versions change only `metadata.version`. The Hub sets a
 skill's scan-passed flag only when a new version is approved, so each of the
 three 0.1.0 skills needs a new version in the same release as attestation
 0.3.0.
+
+The three generation and decision 0.1.0 packages were written from the gateway
+source and service documents and tested offline with synthetic responses only.
+No live request was made with them; see the pull request that added them for
+the request and response shapes that still need a live check.
 
 ## Client support boundaries
 
