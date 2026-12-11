@@ -11,6 +11,7 @@ permissions:
   - "environment: KUBETEE_API_KEY and KUBETEE_BASE_URL"
   - "network: public KubeTEE HTTPS; custom destinations require explicit opt-in"
   - "file_read: one caller-selected JSON request file"
+  - "file_write: none by decide; the bundled client's image and video commands create new files"
 ---
 
 # KubeTEE Decisions
@@ -78,7 +79,7 @@ Run from this skill directory, only after the user approved the billable request
 
 ```bash
 python3 scripts/kubetee_generation.py decide --approve-billable \
-  --route systemone --request-file ./request.json
+  --route systemone --request-file REQUEST_JSON
 ```
 
 Use `--route decisions` for the second shape. The command prints one compact JSON object.

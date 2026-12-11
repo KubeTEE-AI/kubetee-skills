@@ -43,7 +43,7 @@ Run commands from this skill directory. Each command prints one compact JSON obj
 
    ```bash
    python3 scripts/kubetee_generation.py image-generate --approve-billable \
-     --prompt "A lighthouse at dusk, watercolor" --output-dir ./out
+     --prompt "A lighthouse at dusk, watercolor" --output-dir OUTPUT_DIR
    ```
 
    The request is `POST /v1/images/generations` with JSON `model`, `prompt` and `n`. Optional: `--count N` (billed per image) and `--size WIDTHxHEIGHT`.
@@ -52,16 +52,16 @@ Run commands from this skill directory. Each command prints one compact JSON obj
 
    ```bash
    python3 scripts/kubetee_generation.py image-edit --approve-billable \
-     --prompt "Make the sky stormy" --image ./photo.png --output-dir ./out
+     --prompt "Make the sky stormy" --image INPUT_IMAGE --output-dir OUTPUT_DIR
    ```
 
    The request is `POST /v1/images/edits` as multipart form data: fields `model`, `prompt`, `n`, and one `image` file part per input. Inputs are local PNG, JPEG or WebP files.
 
-3. Read the result. Each entry in `images` has the `path` written, `format`, `bytes` and `sha256`. Files are named `PREFIX-INDEX.png` (`--prefix`, default `image` or `edit`) and are never overwritten: an existing name is an error raised after the image was billed, so use an empty directory or a new prefix.
+3. Read the result. Each entry in `images` has the `path` written, `format`, `bytes` and `sha256`. Files are named from `--prefix` (default `image` or `edit`), the image's index and the extension of the decoded format, `png` or `jpg`, and are never overwritten: an existing name is an error raised after the image was billed, so use an empty directory or a new prefix.
 
 ## Large responses
 
-The service returns each image as base64 PNG inside one JSON body (`data[].b64_json`), and a body can be tens of megabytes. The client reads it under a bound (`--max-response-bytes`), decodes it to files, and prints only paths and hashes. Do not print, paste, or load the raw body or the base64 text into the conversation. Use `--timeout` for large images; generation can take minutes.
+The service returns each image as base64 PNG or JPEG data inside one JSON body (`data[].b64_json`), and a body can be tens of megabytes. The client reads it under a bound (`--max-response-bytes`), decodes it to files, and prints only paths and hashes. Do not print, paste, or load the raw body or the base64 text into the conversation. Use `--timeout` for large images; generation can take minutes.
 
 ## Pitfalls
 

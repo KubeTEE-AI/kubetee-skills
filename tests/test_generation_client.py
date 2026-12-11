@@ -1047,3 +1047,30 @@ def test_compatibility_matrix_and_readme_list_each_new_skill(name):
 
     assert f"| `{name}` | 0.1.0 |" in compatibility
     assert f"| `{name}` |" in readme
+
+
+@pytest.mark.parametrize("name", SKILLS)
+def test_declared_file_permissions_match_file_access_a_static_scanner_can_see(name):
+    import yaml
+
+    document = (REPO_ROOT / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
+    grants = yaml.safe_load(document.split("---", 2)[1])["permissions"]
+    packaged = REPO_ROOT / "skills" / name / "scripts" / "kubetee_generation.py"
+    source = packaged.read_text(encoding="utf-8")
+
+    # Every package ships the whole client, so each one declares both file capabilities.
+    assert [grant.split(":", 1)[0] for grant in grants][2:] == ["file_read", "file_write"]
+    # SkillSpector's least-privilege check sees open(..., "<mode ending in r, w or a>").
+    assert re.search(r"open\s*\([^)]*['\"][^'\"]*r['\"]", source)
+    assert re.search(r"open\s*\([^)]*['\"][^'\"]*[wa]['\"]", source)
+    # No example may name a local path that is not in the package.
+    assert not re.search(r"(?<![\w/])\./\w", document)
+
+
+def test_image_document_names_both_output_extensions():
+    document = (REPO_ROOT / "skills" / "kubetee-image-generation" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+
+    assert "`png` or `jpg`" in document
+    assert "PREFIX-INDEX.png" not in document
