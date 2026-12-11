@@ -20,6 +20,7 @@ import re
 import secrets
 import socket
 import ssl
+import stat
 import sys
 import time
 import unicodedata
@@ -58,6 +59,7 @@ _IMAGE_MAGIC = (
     (b"\x89PNG\r\n\x1a\n", "png"),
     (b"\xff\xd8\xff", "jpg"),
 )
+_OUTPUT_KINDS = tuple(kind for _, kind in _IMAGE_MAGIC)
 _PLACEHOLDER_CREDENTIALS = {
     "your-api-key",
     "your_api_key",
@@ -251,10 +253,19 @@ def _valid_prompt(value: Any) -> str:
 
 def _read_bounded_file(path: str, limit: int, label: str) -> bytes:
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    # Non-blocking, so that opening a FIFO returns at once instead of waiting for a writer.
+    flags |= getattr(os, "O_NONBLOCK", 0)
     try:
         descriptor = os.open(path, flags)
     except OSError as exc:
         raise UsageError(f"{label} cannot be opened as a regular local file") from exc
+    try:
+        regular = stat.S_ISREG(os.fstat(descriptor).st_mode)
+    except OSError:
+        regular = False
+    if not regular:
+        os.close(descriptor)
+        raise UsageError(f"{label} must be a regular file, not a pipe, device or directory")
     try:
         # Mode "br" is "rb". Static scanners match the mode's last letter to see the file read.
         handle = os.fdopen(descriptor, "br", buffering=0)
@@ -285,6 +296,17 @@ class Upload:
     content: bytes
 
 
+def _image_kind(content: bytes) -> str | None:
+    """png, jpg or webp from the leading bytes, or None."""
+
+    for magic, kind in _IMAGE_MAGIC:
+        if content.startswith(magic):
+            return kind
+    if content[:4] == b"RIFF" and content[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
 def load_uploads(paths: Sequence[str]) -> list[Upload]:
     if len(paths) > MAX_UPLOAD_FILES:
         raise UsageError(f"at most {MAX_UPLOAD_FILES} files are sent by this helper")
@@ -295,13 +317,13 @@ def load_uploads(paths: Sequence[str]) -> list[Upload]:
         if content_type is None:
             raise UsageError("reference files must be .png, .jpg, .jpeg or .webp images")
         extension = "jpg" if extension == "jpeg" else extension
-        uploads.append(
-            Upload(
-                f"reference-{index}.{extension}",
-                content_type,
-                _read_bounded_file(path, MAX_UPLOAD_BYTES, "reference file"),
+        content = _read_bounded_file(path, MAX_UPLOAD_BYTES, "reference file")
+        if _image_kind(content) != extension:
+            raise UsageError(
+                f"reference file {index} does not hold {extension.upper()} image data; "
+                "nothing was uploaded"
             )
-        )
+        uploads.append(Upload(f"reference-{index}.{extension}", content_type, content))
     return uploads
 
 
@@ -457,6 +479,7 @@ class GenerationClient:
         self._transport = transport or UrllibTransport()
         self._clock = clock
         self._sleep = sleep
+        self._created_video_ids: set[str] = set()
         self._ssl_context = ssl.create_default_context()
         self._ssl_context.minimum_version = ssl.TLSVersion.TLSv1_3
 
@@ -479,7 +502,7 @@ class GenerationClient:
         accept: str = "application/json",
         authenticated: bool = True,
     ) -> urllib.request.Request:
-        headers = {"Accept": accept, "User-Agent": "kubetee-generation-client/0.1.0"}
+        headers = {"Accept": accept, "User-Agent": "kubetee-generation-client/0.1.1"}
         if authenticated:
             if self._api_key is None:
                 raise ConfigError("KUBETEE_API_KEY must be set to a client-scoped key")
@@ -704,6 +727,7 @@ class GenerationClient:
             self._request("/videos", method="POST", body=body, content_type=content_type)
         )
         result = self._video_result("video-create", reply)
+        self._created_video_ids.add(result["video_id"])
         result.update(
             {
                 "submitted": True,
@@ -721,11 +745,23 @@ class GenerationClient:
         except ClientError as error:
             if error.category != "invalid_request":
                 raise
-            # The service rejected the accepted job itself: that is a failed job.
-            return self._rejected_job(video_id, error.http_status, error.message)
+            if video_id in self._created_video_ids:
+                # This client created the job and the ID is the service's own, so a
+                # rejected status request is the job's rejection, not a mistyped ID.
+                return self._rejected_job(video_id, error.http_status, error.message)
+            # For an ID supplied from outside, a rejected request cannot be told apart
+            # from a mistyped or truncated ID. Never call that a charged failure.
+            raise ClientError(
+                "invalid_request",
+                f"{error.message}; the status request was rejected: check that the video ID "
+                "is exact and complete before anything else. This request charged nothing "
+                "and does not show that the job failed",
+                http_status=error.http_status,
+            ) from error
         value = self._json_object(reply)
         if "status" not in value and value.get("error"):
-            # An error object in place of the job means the job was rejected after acceptance.
+            # A successful reply that carries the job's own error in place of the job:
+            # the service resolved the ID and reports that it rejected the job.
             detail = value["error"]
             message = detail.get("message") if isinstance(detail, dict) else detail
             return self._rejected_job(video_id, reply.status, message or "video job failed")
@@ -831,7 +867,7 @@ class GenerationClient:
 
     @staticmethod
     def _image_arguments(
-        prompt: str, count: int, size: str | None, output_dir: str, approved: bool
+        prompt: str, count: int, size: str | None, output_dir: str, prefix: str, approved: bool
     ) -> str:
         text = _valid_prompt(prompt)
         if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= 8:
@@ -840,6 +876,15 @@ class GenerationClient:
             raise UsageError("size must look like WIDTHxHEIGHT")
         if not os.path.isdir(output_dir):
             raise UsageError("output directory must already exist")
+        # The extension is known only after decoding, so every name the client could
+        # write must be free before the billable request is sent.
+        for index in range(count):
+            for kind in _OUTPUT_KINDS:
+                if os.path.lexists(os.path.join(output_dir, f"{prefix}-{index}.{kind}")):
+                    raise UsageError(
+                        f"{prefix}-{index}.{kind} already exists in the output directory; "
+                        "nothing was sent. Use an empty directory or another --prefix"
+                    )
         if not approved:
             raise ApprovalError("a billable image request needs --approve-billable from the user")
         return text
@@ -855,7 +900,7 @@ class GenerationClient:
         prefix: str = "image",
         max_response_bytes: int = MAX_IMAGE_RESPONSE_BYTES,
     ) -> dict[str, Any]:
-        text = self._image_arguments(prompt, count, size, output_dir, approve_billable)
+        text = self._image_arguments(prompt, count, size, output_dir, prefix, approve_billable)
         payload: dict[str, Any] = {"model": IMAGE_MODEL, "prompt": text, "n": count}
         if size is not None:
             payload["size"] = size
@@ -875,7 +920,7 @@ class GenerationClient:
         prefix: str = "edit",
         max_response_bytes: int = MAX_IMAGE_RESPONSE_BYTES,
     ) -> dict[str, Any]:
-        text = self._image_arguments(prompt, count, size, output_dir, approve_billable)
+        text = self._image_arguments(prompt, count, size, output_dir, prefix, approve_billable)
         if not images:
             raise UsageError("an edit needs at least one input image")
         fields = [("model", IMAGE_MODEL), ("prompt", text), ("n", str(count))]
@@ -948,6 +993,9 @@ def decision_payload(route: str, body: Any) -> dict[str, Any]:
         raise UsageError("decision request must be a JSON object")
     if any(body.get(field) for field in REFUSED_DECISION_FIELDS):
         raise UsageError("this decision model is text only; remove images, assets, audio, videos")
+    if body.get("stream"):
+        # A streamed reply is charged but is not the JSON object this client reads.
+        raise UsageError("decision requests are not streamed; remove stream or set it to false")
     if "model" in body and body["model"] != DECISION_MODEL:
         raise UsageError(f"model must be {DECISION_MODEL} or omitted")
     subject, wanted, kinds = (

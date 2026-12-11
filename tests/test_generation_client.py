@@ -1,6 +1,7 @@
 import base64
 import io
 import json
+import os
 import re
 import ssl
 import sys
@@ -26,6 +27,8 @@ SKILLS = {
 KEY = "unit-test-key"
 PNG = b"\x89PNG\r\n\x1a\n" + b"synthetic-png"
 JPEG = b"\xff\xd8\xff" + b"synthetic-jpeg"
+WEBP = b"RIFF\x10\x00\x00\x00WEBP" + b"synthetic-webp"
+BY_EXTENSION = {".png": PNG, ".jpg": JPEG, ".jpeg": JPEG, ".webp": WEBP}
 # Synthetic prices only: none of these is a real KubeTEE price.
 SYNTHETIC_PRICES = {
     generation.VIDEO_MODEL: {"output_cost_per_second": 0.25},
@@ -106,9 +109,9 @@ def multipart_parts(request):
     return parts
 
 
-def write_image(tmp_path, name, content=PNG):
+def write_image(tmp_path, name, content=None):
     path = tmp_path / name
-    path.write_bytes(content)
+    path.write_bytes(BY_EXTENSION.get(path.suffix, PNG) if content is None else content)
     return str(path)
 
 
@@ -279,22 +282,17 @@ def test_text_to_video_without_an_aspect_ratio_is_refused_before_any_request():
 
 
 @pytest.mark.parametrize(
-    "status, body",
+    "body",
     [
-        (
-            200,
-            {"error": {"message": f"synthetic rejection {KEY}", "type": "invalid_request_error"}},
-        ),
-        (200, {"error": "synthetic rejection [REDACTED]"}),
-        (422, {"error": {"message": "synthetic rejection [REDACTED]"}}),
-        (400, {"error": {"message": "synthetic rejection [REDACTED]"}}),
+        {"error": {"message": f"synthetic rejection {KEY}", "type": "invalid_request_error"}},
+        {"error": "synthetic rejection [REDACTED]"},
     ],
 )
-def test_an_error_object_in_place_of_the_job_is_a_failed_job_with_its_message(status, body):
+def test_a_successful_reply_with_the_jobs_own_error_is_a_failed_job_with_its_message(body):
     transport = FakeTransport()
     url = f"{VIDEOS}/video_synthetic-1"
-    transport.add_json("GET", url, body, status=status)
-    transport.add_json("GET", url, body, status=status)
+    transport.add_json("GET", url, body)
+    transport.add_json("GET", url, body)
     client = make_client(transport, sleep=lambda _: None, clock=lambda: 0.0)
 
     result = client.video_status("video_synthetic-1")
@@ -305,6 +303,53 @@ def test_an_error_object_in_place_of_the_job_is_a_failed_job_with_its_message(st
     assert result["error"] == {"message": "synthetic rejection [REDACTED]"}
     assert (waited["status"], waited["ok"], waited["timed_out"]) == ("failed", False, False)
     assert waited["polls"] == 1 and transport.methods() == [("GET", url)] * 2
+
+
+@pytest.mark.parametrize("status", [400, 413, 422])
+def test_a_rejected_status_request_for_an_outside_id_is_not_called_a_charged_failure(status):
+    transport = FakeTransport()
+    url = f"{VIDEOS}/video_synthetic-typo"
+    for _ in range(2):
+        transport.add_json("GET", url, {"error": {"message": "synthetic bad id"}}, status=status)
+    client = make_client(transport, sleep=lambda _: None, clock=lambda: 0.0)
+
+    error = error_of(client.video_status, "video_synthetic-typo")
+    waited = error_of(client.video_wait, "video_synthetic-typo", interval=15, max_wait=600)
+
+    for caught in (error, waited):
+        assert (caught.category, caught.http_status) == ("invalid_request", status)
+        assert "synthetic bad id" in caught.message
+        assert "check that the video ID is exact and complete" in caught.message
+        assert "charged nothing" in caught.message
+        assert "rejected_after_acceptance" not in json.dumps(caught.as_dict())
+
+
+def test_cli_status_for_a_mistyped_id_exits_1_with_a_plain_request_error():
+    transport = FakeTransport()
+    url = f"{VIDEOS}/video_synthetic-typo"
+    transport.add_json("GET", url, {"error": {"message": "synthetic bad id"}}, status=400)
+
+    code, result = run_cli(["video-status", "--id", "video_synthetic-typo"], transport)
+
+    assert code == 1 and result["ok"] is False and "status" not in result
+    assert result["error"]["category"] == "invalid_request"
+    assert "charged nothing" in result["error"]["message"]
+
+
+def test_a_rejected_status_request_for_a_job_this_client_created_is_the_jobs_rejection():
+    transport = FakeTransport()
+    transport.add_prices()
+    transport.add_json("POST", VIDEOS, video_object())
+    url = f"{VIDEOS}/video_synthetic-1"
+    transport.add_json("GET", url, {"error": {"message": "synthetic rejection"}}, status=422)
+    client = make_client(transport)
+    client.video_create("p", 6, aspect_ratio="1:1", approved_cost_usd=1.5)
+
+    result = client.video_status("video_synthetic-1")
+
+    assert (result["status"], result["http_status"]) == ("failed", 422)
+    assert result["rejected_after_acceptance"] is True
+    assert result["error"] == {"message": "synthetic rejection"}
 
 
 @pytest.mark.parametrize(
@@ -321,7 +366,9 @@ def test_other_status_failures_stay_errors_and_are_not_called_a_failed_job(statu
 
 @pytest.mark.parametrize("names", [["a.png"], ["a.png", "b.jpg", "c.webp"]])
 def test_reference_images_are_sent_as_ordered_file_parts_and_nothing_else(tmp_path, names):
-    contents = [PNG + str(index).encode() for index in range(len(names))]
+    contents = [
+        BY_EXTENSION[Path(name).suffix] + str(index).encode() for index, name in enumerate(names)
+    ]
     paths = [write_image(tmp_path, name, content) for name, content in zip(names, contents)]
     transport = FakeTransport()
     transport.add_prices()
@@ -936,6 +983,183 @@ def test_cli_decide_and_price_kinds(tmp_path):
     assert (code, result["error"]["category"]) == (2, "usage")
 
 
+# --- review fixes in 0.1.1 ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "name, content",
+    [
+        ("a.png", JPEG),
+        ("a.jpg", PNG),
+        ("a.jpeg", WEBP),
+        ("a.webp", PNG),
+        ("a.png", b"not an image at all"),
+        ("a.webp", b"RIFF\x10\x00\x00\x00WAVE"),
+    ],
+)
+def test_uploads_whose_content_does_not_match_the_extension_are_refused(tmp_path, name, content):
+    error = error_of(generation.load_uploads, [write_image(tmp_path, name, content)])
+
+    assert error.category == "usage" and "nothing was uploaded" in error.message
+
+
+def test_upload_types_are_taken_from_matching_content(tmp_path):
+    paths = [write_image(tmp_path, name) for name in ("a.png", "b.jpg", "c.jpeg", "d.webp")]
+
+    uploads = generation.load_uploads(paths)
+
+    assert [(upload.filename, upload.content_type) for upload in uploads] == [
+        ("reference-0.png", "image/png"),
+        ("reference-1.jpg", "image/jpeg"),
+        ("reference-2.jpg", "image/jpeg"),
+        ("reference-3.webp", "image/webp"),
+    ]
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFO fixture")
+def test_a_fifo_input_is_refused_at_once_instead_of_blocking(tmp_path):
+    fifo = tmp_path / "pipe.png"
+    os.mkfifo(fifo)
+    request_fifo = tmp_path / "request.json"
+    os.mkfifo(request_fifo)
+
+    upload = error_of(generation.load_uploads, [str(fifo)])
+    code, result = run_cli(
+        [
+            "decide",
+            "--approve-billable",
+            "--route",
+            "systemone",
+            "--request-file",
+            str(request_fifo),
+        ],
+        FakeTransport(),
+    )
+
+    assert upload.category == "usage" and "regular file" in upload.message
+    assert (code, result["error"]["category"]) == (2, "usage")
+    assert "regular file" in result["error"]["message"]
+
+
+def test_a_directory_input_is_refused(tmp_path):
+    directory = tmp_path / "folder.png"
+    directory.mkdir()
+
+    assert error_of(generation.load_uploads, [str(directory)]).category == "usage"
+
+
+@pytest.mark.parametrize(
+    "existing, count, prefix",
+    [
+        ("image-0.png", 1, "image"),
+        ("image-0.jpg", 1, "image"),
+        ("image-1.jpg", 2, "image"),
+        ("shot-0.png", 1, "shot"),
+    ],
+)
+def test_existing_output_names_are_refused_before_the_billable_image_request(
+    tmp_path, existing, count, prefix
+):
+    (tmp_path / existing).write_bytes(b"keep")
+    transport = FakeTransport()
+    client = make_client(transport)
+    upload = generation.Upload("reference-0.png", "image/png", PNG)
+    options = {"approve_billable": True, "count": count, "prefix": prefix}
+
+    generated = error_of(client.image_generate, "p", str(tmp_path), **options)
+    edited = error_of(client.image_edit, "p", [upload], str(tmp_path), **options)
+
+    for error in (generated, edited):
+        assert error.category == "usage" and "nothing was sent" in error.message
+        assert existing in error.message
+    assert transport.calls == []
+    assert (tmp_path / existing).read_bytes() == b"keep"
+
+
+def test_names_outside_the_requested_range_or_prefix_do_not_block_the_request(tmp_path):
+    for name in ("image-1.png", "edit-0.png", "image-0.webp", "other.png"):
+        (tmp_path / name).write_bytes(b"keep")
+    transport = FakeTransport()
+    transport.add_json("POST", f"{BASE}/images/generations", image_payload(PNG))
+
+    result = make_client(transport).image_generate("p", str(tmp_path), approve_billable=True)
+
+    assert result["image_count"] == 1
+    assert (tmp_path / "image-0.png").read_bytes() == PNG
+
+
+def test_an_extra_returned_image_still_cannot_overwrite_an_existing_file(tmp_path):
+    (tmp_path / "image-1.png").write_bytes(b"keep")
+    transport = FakeTransport()
+    transport.add_json("POST", f"{BASE}/images/generations", image_payload(PNG, PNG))
+
+    error = error_of(
+        make_client(transport).image_generate, "p", str(tmp_path), approve_billable=True
+    )
+
+    assert error.category == "usage"
+    assert (tmp_path / "image-1.png").read_bytes() == b"keep"
+
+
+@pytest.mark.parametrize("route", ["systemone", "decisions"])
+@pytest.mark.parametrize("stream", [True, 1, "true"])
+def test_streamed_decision_requests_are_refused_before_any_request(route, stream):
+    body = {**(SYSTEMONE_BODY if route == "systemone" else DECISIONS_BODY), "stream": stream}
+    transport = FakeTransport()
+
+    error = error_of(make_client(transport).decide, route, body, approve_billable=True)
+
+    assert error.category == "usage" and "not streamed" in error.message
+    assert transport.calls == []
+
+
+def test_stream_false_is_accepted_and_sent_as_written():
+    transport = FakeTransport()
+    transport.add_json("POST", f"{BASE}/systemone", {"answers": SYSTEMONE_ANSWERS})
+
+    make_client(transport).decide(
+        "systemone", {**SYSTEMONE_BODY, "stream": False}, approve_billable=True
+    )
+
+    assert json.loads(transport.calls[0][0].data)["stream"] is False
+
+
+def test_the_three_packages_declare_identical_permissions_and_say_which_commands_they_use():
+    import yaml
+
+    declared = {}
+    for name in SKILLS:
+        document = (REPO_ROOT / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
+        declared[name] = yaml.safe_load(document.split("---", 2)[1])["permissions"]
+        assert "The bundled client is the same file in the video, image and decision skills" in (
+            document
+        )
+        assert "This skill uses only its" in document
+    assert len({tuple(grants) for grants in declared.values()}) == 1
+    grants = declared["kubetee-decisions"]
+    assert [grant.split(":", 1)[0] for grant in grants] == [
+        "environment",
+        "network",
+        "file_read",
+        "file_write",
+    ]
+    assert "images" in grants[2] and "JSON request file" in grants[2]
+    assert "video file" in grants[3] and "image files" in grants[3]
+
+
+def test_documents_state_the_0_1_1_behaviours():
+    video = (REPO_ROOT / "skills" / "kubetee-video-generation" / "SKILL.md").read_text("utf-8")
+    image = (REPO_ROOT / "skills" / "kubetee-image-generation" / "SKILL.md").read_text("utf-8")
+    decisions = (REPO_ROOT / "skills" / "kubetee-decisions" / "SKILL.md").read_text("utf-8")
+
+    assert "a mistyped or cut-off ID gives the same error" in video
+    assert "never create a new job because of it" in video
+    assert "checks that no name it could write" in image
+    assert "refuses `stream`" in decisions
+    for document in (video, image):
+        assert "regular file whose content matches its extension" in document
+
+
 # --- packages and documents -------------------------------------------------
 
 
@@ -976,7 +1200,7 @@ def test_skill_documents_follow_the_client_package_contract(name):
     assert frontmatter["name"] == name
     assert frontmatter["license"] == "MIT"
     assert frontmatter["compatibility"]
-    assert frontmatter["metadata"] == {"author": "KubeTEE-AI", "version": "0.1.0"}
+    assert frontmatter["metadata"] == {"author": "KubeTEE-AI", "version": "0.1.1"}
     assert frontmatter["allowed-tools"] == "Read, Glob, Grep"
     assert [grant.split(":", 1)[0] for grant in frontmatter["permissions"]][:2] == [
         "environment",
@@ -1045,6 +1269,8 @@ def test_compatibility_matrix_and_readme_list_each_new_skill(name):
     compatibility = (REPO_ROOT / "docs" / "COMPATIBILITY.md").read_text(encoding="utf-8")
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
 
+    assert f"| `{name}` | 0.1.1 |" in compatibility
+    # The released version stays listed as what the Hub serves.
     assert f"| `{name}` | 0.1.0 |" in compatibility
     assert f"| `{name}` |" in readme
 
