@@ -1,6 +1,6 @@
 ---
 name: kubetee-decisions
-description: Ask yes/no, choice and score questions about text with REAX-1.4 on KubeTEE.
+description: Ask yes/no, choice and score questions about a text through the KubeTEE gateway.
 license: MIT
 compatibility: Python 3.10+ with TLS 1.3; KubeTEE OpenAI-compatible client gateway
 metadata:
@@ -16,9 +16,9 @@ permissions:
 
 # KubeTEE Decisions
 
-Ask the decision model `decisionmodels/reax-1.4-tee` structured questions about a text through `https://llm.kubetee.ai/v1`. It answers with probabilities, not prose: yes/no, one of several choices, or a score on a scale. The packaged standard-library client sends one explicitly approved request and never resubmits.
+Ask a decision model structured questions about a text through `https://llm.kubetee.ai/v1`. This skill names no model: the client reads the public price list and uses the one public decision model listed there, so the model can change without a change to this skill. It answers with probabilities, not prose: yes/no, one of several choices, or a score on a scale. The packaged standard-library client sends one explicitly approved request and never resubmits.
 
-The model is text only. Images, audio, video and bounding-box questions are refused; the client rejects them before any request.
+This client sends text only. Images, audio, video and bounding-box questions are refused; the client rejects them before any request.
 
 The bundled client is the same file in the video, image and decision skills, which is why every one of them declares the same file permissions. This skill uses only its `price` and `decide` commands: it reads the one request file you name and writes no file.
 
@@ -26,17 +26,17 @@ The bundled client is the same file in the video, image and decision skills, whi
 
 - A client-scoped key in `KUBETEE_API_KEY`. Never use a master, provider, or administration credential, and never put the key in prompts, files, command arguments, or logs.
 - Python 3.10+. No dependency is installed.
-- The key must be allowed to use the model. Check with the `kubetee-model-discovery` skill; if the ID is missing, request access from the service owner.
+- The key must be allowed to use the decision model that the price step below prints. Check with the `kubetee-model-discovery` skill; if the ID is missing, request access from the service owner.
 
 ## Cost
 
-Read the current price before any request; this sends no key:
+Read the current model and price before any request; this sends no key:
 
 ```bash
 python3 scripts/kubetee_generation.py price --kind decision
 ```
 
-The price is read from `https://llm.kubetee.ai/gamma/pricing.json` at that moment. Tell the user the price and that the charge grows with the length of the text, then get an explicit yes. Never quote a price from memory, from this file, or from an earlier run. If `listed` is false, say that no price is published, show `prices` as returned, and do not guess.
+The model and the price are read from `https://llm.kubetee.ai/gamma/pricing.json` at that moment, in one request. `model` is the ID that would be used and `model_source` says why: `catalog` when it is the only public model of this kind in the list, `argument` when it was given with `--model`. If the list has no such model the command fails and names the list; if it has several, the command lists them and stops: ask the user which one and pass it with `--model ID`. The client never picks one. Tell the user the `model`, the price and that the charge grows with the length of the text, then get an explicit yes. Never quote a price or a model from memory, from this file, or from an earlier run. If `listed` is false, say that no price is published, show `prices` as returned, and do not guess.
 
 ## Write the request
 
@@ -81,8 +81,10 @@ Run from this skill directory, only after the user approved the billable request
 
 ```bash
 python3 scripts/kubetee_generation.py decide --approve-billable \
-  --route systemone --request-file REQUEST_JSON
+  --approved-model APPROVED_MODEL --route systemone --request-file REQUEST_JSON
 ```
+
+`APPROVED_MODEL` is the `model` the price step printed and the user said yes to. The client reads the list again, once, before sending, and refuses to send when the model it would use is not the approved one: a billable request is never sent with a model the user was not shown. With `--model ID` (the user's own choice) `--approved-model` is not needed; a model the list names under another kind is refused. The output repeats `model` and `model_source`. A `model` written in the request file counts as the user's own choice.
 
 Use `--route decisions` for the second shape. The command prints one compact JSON object.
 
