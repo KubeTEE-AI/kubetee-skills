@@ -5,7 +5,7 @@ license: MIT
 compatibility: Python 3.10+ with TLS 1.3; KubeTEE OpenAI-compatible client gateway
 metadata:
   author: KubeTEE-AI
-  version: "0.1.1"
+  version: "0.1.2"
 allowed-tools: Read, Glob, Grep
 permissions:
   - "environment: KUBETEE_API_KEY and KUBETEE_BASE_URL"
@@ -73,7 +73,7 @@ Put the request body in a local JSON file. The client sets `model` itself and re
 }
 ```
 
-Score levels run from lowest to highest; the score is a level index.
+Give score levels from lowest to highest. The body may hold only these keys (plus `model`, which the client sets): the client refuses any other key before sending, because it could not account for what an unknown key does to a paid request.
 
 ## Procedure
 
@@ -93,12 +93,13 @@ Use `--route decisions` for the second shape. The command prints one compact JSO
 | `answers` | On `systemone`, an object with your question names; on `decisions`, a list in question order. |
 | yes/no | `systemone`: `noul` is the probability of yes, and `probabilities` gives `true` and `false`. `decisions`: `probability` is the probability of yes. |
 | choice | `choice` is the selected value; `probabilities` gives every option. |
-| score | `score` is a position on your scale; `probabilities` gives every level. |
+| score | `score` is a number, and it can be a fraction (for example `0.69`), not a whole level index. `probabilities` gives every level, which is the direct way to see which level the model favors. The scale of `score` is not confirmed here: report the number as returned and do not convert it to a level or a percentage. |
+| `confidence`, `legend` | An answer can carry these. The client passes them through exactly as returned; their meaning and scale are not confirmed here, so quote them as returned and do not build a decision on them. |
 | `usage` | `input_tokens` and `output_tokens` as reported; `null` means not reported, not zero. |
 | `coverage` | `systemone` only: `all`, or `partial` (also `partial_coverage: true`) when the text was too long to be covered in full. `null` when not reported, as on `decisions`. |
 | `response_model` | The service's own name for the model. It is not the ID you requested; do not compare them. |
 
-An answer may carry further fields; treat any field not listed here as optional.
+Confirmed for this skill: the `answers` shape, `probabilities`, the selected `choice`, `usage` and `coverage`. Everything else inside an answer is passed through as returned. An answer may carry further fields; treat any field not listed here as optional and unexplained.
 
 Report probabilities as probabilities. Do not turn 0.55 into "yes" without saying so. When `partial_coverage` is true, tell the user the answer rests on partial coverage of a very long input and that the request was still billed. The `decisions` route reports no coverage, so use `systemone` when the text may be very long; shortening or splitting the text is a new billable request that needs a new approval.
 

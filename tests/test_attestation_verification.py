@@ -3243,7 +3243,7 @@ def test_verifier_lock_provenance_and_runbook_build_contract():
     runbook_words = " ".join(runbook.split())
     assert "terminal(command=" not in runbook
     assert (
-        "Invoke each command separately through terminal and inspect its actual exit code"
+        "Invoke each command separately through your shell tool and inspect its actual exit code"
         in runbook_words
     )
     shell_blocks = re.findall(r"```sh\n(.*?)```", runbook, flags=re.DOTALL)
@@ -3255,14 +3255,14 @@ def test_verifier_lock_provenance_and_runbook_build_contract():
     assert all(len(block.splitlines()) <= 12 for block in shell_blocks)
     parsed_blocks = [shlex.split(block, posix=True) for block in shell_blocks]
 
-    copy_command = "cp -n references/verifier-Cargo.lock verifier-src/Cargo.lock"
-    copy_argv = ["cp", "-n", "references/verifier-Cargo.lock", "verifier-src/Cargo.lock"]
+    copy_command = 'cp -n references/verifier-Cargo.lock "$WORK/verifier-src/Cargo.lock"'
+    copy_argv = ["cp", "-n", "references/verifier-Cargo.lock", "$WORK/verifier-src/Cargo.lock"]
     assert copy_argv in parsed_blocks
     assert "cargo build --release --locked" in {block.strip() for block in shell_blocks}
     assert "cat references/verifier-Cargo.lock > verifier-src/Cargo.lock" not in runbook
 
-    head_check = runbook.index("git -C verifier-src rev-parse HEAD")
-    absent_lock_check = runbook.index("test ! -e verifier-src/Cargo.lock")
+    head_check = runbook.index('git -C "$WORK/verifier-src" rev-parse HEAD')
+    absent_lock_check = runbook.index('test ! -e "$WORK/verifier-src/Cargo.lock"')
     lock_copy = runbook.index(copy_command)
     hash_check = runbook.index("hashlib.sha256")
     locked_build = runbook.index("cargo build --release --locked")
@@ -3293,8 +3293,11 @@ def test_every_verifier_pin_site_names_the_pinned_commit():
     }
 
     assert provenance["upstream_commit"] == VERIFIER_COMMIT
-    assert f"git -C verifier-src checkout --detach {VERIFIER_COMMIT}" in shell_blocks
-    assert f'test "$(git -C verifier-src rev-parse HEAD)" = "{VERIFIER_COMMIT}"' in shell_blocks
+    assert f'git -C "$WORK/verifier-src" checkout --detach {VERIFIER_COMMIT}' in shell_blocks
+    assert (
+        f'test "$(git -C "$WORK/verifier-src" rev-parse HEAD)" = "{VERIFIER_COMMIT}"'
+        in shell_blocks
+    )
     assert f"`{VERIFIER_COMMIT}`" in skill
     assert f"`{VERIFIER_COMMIT}`" in runbook
     # The superseded pin survives only as the lock's recorded generation commit.
@@ -3318,7 +3321,7 @@ def test_runbook_requires_tls_key_custody_for_the_pinned_verifier():
     verifier_blocks = [
         block
         for block in re.findall(r"```sh\n(.*?)```", runbook, flags=re.DOTALL)
-        if "kubetee-attestation-verifier verify" in block
+        if 'kubetee-attestation-verifier" verify' in block
     ]
     assert len(verifier_blocks) == 2
     for block in verifier_blocks:
@@ -4125,11 +4128,11 @@ def test_instructions_state_the_review_5_contract():
 
     # N5: terminal calls share no shell variables, so no block assigns one.
     assert not [block for block in blocks if re.match(r"\s*[A-Z_]+=", block)]
-    assert "Each terminal call starts a new shell" in words
-    assert "Each terminal call is a new shell" in skill
+    assert "Each shell tool call starts a new shell" in words
+    assert "Each shell tool call is a new shell" in skill
     # N2: both floors reach every verifier run.
     for block in blocks:
-        if "kubetee-attestation-verifier verify" in block:
+        if 'kubetee-attestation-verifier" verify' in block:
             assert '--min-revision "$MIN_REVISION"' in block
             assert '--min-reference-version "$MIN_REFERENCE_VERSION"' in block
     assert "init-state` never records a version from one" in words

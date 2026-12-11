@@ -502,7 +502,7 @@ class GenerationClient:
         accept: str = "application/json",
         authenticated: bool = True,
     ) -> urllib.request.Request:
-        headers = {"Accept": accept, "User-Agent": "kubetee-generation-client/0.1.1"}
+        headers = {"Accept": accept, "User-Agent": "kubetee-generation-client/0.1.2"}
         if authenticated:
             if self._api_key is None:
                 raise ConfigError("KUBETEE_API_KEY must be set to a client-scoped key")
@@ -829,14 +829,17 @@ class GenerationClient:
     # --- images -----------------------------------------------------------
 
     def _image_result(
-        self, operation: str, reply: _Reply, output_dir: str, prefix: str
+        self, operation: str, reply: _Reply, output_dir: str, prefix: str, count: int
     ) -> dict[str, Any]:
         value = self._json_object(reply)
         data = value.get("data")
         if not isinstance(data, list) or not data:
             raise ResponseError("image response must contain nonempty data[]")
+        # Only the names of the requested images were checked before the request was sent,
+        # so an image beyond the requested count is never written.
+        skipped = max(0, len(data) - count)
         decoded = []
-        for item in data:
+        for item in data[:count]:
             encoded = item.get("b64_json") if isinstance(item, dict) else None
             if not isinstance(encoded, str) or not encoded:
                 raise ResponseError("every image must be returned as b64_json")
@@ -862,6 +865,7 @@ class GenerationClient:
             "response_bytes": len(reply.body),
             "image_count": len(images),
             "images": images,
+            "extra_images_skipped": skipped,
             "usage": {key: _count(usage.get(key)) for key in ("input_tokens", "output_tokens")},
         }
 
@@ -906,7 +910,7 @@ class GenerationClient:
             payload["size"] = size
         request = self._request("/images/generations", method="POST", payload=payload)
         reply = self._exchange(request, max_response_bytes)
-        return self._image_result("image-generate", reply, output_dir, prefix)
+        return self._image_result("image-generate", reply, output_dir, prefix, count)
 
     def image_edit(
         self,
@@ -931,7 +935,7 @@ class GenerationClient:
             "/images/edits", method="POST", body=body, content_type=content_type
         )
         reply = self._exchange(request, max_response_bytes)
-        return self._image_result("image-edit", reply, output_dir, prefix)
+        return self._image_result("image-edit", reply, output_dir, prefix, count)
 
     # --- decisions --------------------------------------------------------
 
@@ -1003,6 +1007,16 @@ def decision_payload(route: str, body: Any) -> dict[str, Any]:
         if route == "systemone"
         else ("input", list, {"predicate", "choice", "score"})
     )
+    # Only the documented keys are sent: an unknown key could change what the paid request
+    # does or what its reply looks like, and this client could not account for either.
+    unknown = sorted(
+        str(key) for key in body if key not in {subject, "questions", "model", "stream"}
+    )
+    if unknown:
+        listed = ", ".join(_single_line(key, limit=48) for key in unknown[:8])
+        raise UsageError(
+            f"{route} request takes only {subject}, questions and model; remove: {listed}"
+        )
     if body.get(subject) in (None, "", [], {}):
         raise UsageError(f"{route} request needs a nonempty {subject}")
     if _has_image_part(body.get(subject)):

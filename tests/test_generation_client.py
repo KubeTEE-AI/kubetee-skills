@@ -1093,12 +1093,104 @@ def test_an_extra_returned_image_still_cannot_overwrite_an_existing_file(tmp_pat
     transport = FakeTransport()
     transport.add_json("POST", f"{BASE}/images/generations", image_payload(PNG, PNG))
 
-    error = error_of(
-        make_client(transport).image_generate, "p", str(tmp_path), approve_billable=True
+    result = make_client(transport).image_generate("p", str(tmp_path), approve_billable=True)
+
+    # One image was requested and its name was checked; the second is not written at all.
+    assert result["image_count"] == 1 and result["extra_images_skipped"] == 1
+    assert [Path(item["path"]).name for item in result["images"]] == ["image-0.png"]
+    assert (tmp_path / "image-1.png").read_bytes() == b"keep"
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["image-0.png", "image-1.png"]
+
+
+@pytest.mark.parametrize("operation", ["image_generate", "image_edit"])
+def test_images_beyond_the_requested_count_are_skipped_not_written(tmp_path, operation):
+    transport = FakeTransport()
+    route = "generations" if operation == "image_generate" else "edits"
+    # The third entry is not even decoded: an extra image cannot fail a paid request.
+    payload = image_payload(PNG, JPEG)
+    payload["data"].append({"b64_json": "not base64!"})
+    transport.add_json("POST", f"{BASE}/images/{route}", payload)
+    client = make_client(transport)
+    arguments = (
+        ("p", str(tmp_path))
+        if operation == "image_generate"
+        else (
+            "p",
+            [generation.Upload("input.png", "image/png", PNG)],
+            str(tmp_path),
+        )
     )
 
+    result = getattr(client, operation)(*arguments, approve_billable=True, count=2)
+
+    assert result["image_count"] == 2 and result["extra_images_skipped"] == 1
+    assert len(list(tmp_path.iterdir())) == 2
+
+
+def test_no_image_is_reported_skipped_when_the_count_matches(tmp_path):
+    transport = FakeTransport()
+    transport.add_json("POST", f"{BASE}/images/generations", image_payload(PNG))
+
+    result = make_client(transport).image_generate("p", str(tmp_path), approve_billable=True)
+
+    assert result["extra_images_skipped"] == 0
+
+
+@pytest.mark.parametrize("route", ["systemone", "decisions"])
+@pytest.mark.parametrize(
+    "extra", [{"temperature": 0}, {"metadata": {}}, {"user": None}, {"input_file": "x"}]
+)
+def test_decision_requests_with_an_undocumented_key_are_refused_before_any_request(route, extra):
+    body = {**(SYSTEMONE_BODY if route == "systemone" else DECISIONS_BODY), **extra}
+    transport = FakeTransport()
+
+    error = error_of(make_client(transport).decide, route, body, approve_billable=True)
+
     assert error.category == "usage"
-    assert (tmp_path / "image-1.png").read_bytes() == b"keep"
+    assert next(iter(extra)) in error.message
+    assert transport.calls == []
+
+
+@pytest.mark.parametrize("route", ["systemone", "decisions"])
+def test_the_other_routes_subject_key_is_not_forwarded(route):
+    body = dict(SYSTEMONE_BODY if route == "systemone" else DECISIONS_BODY)
+    body["input" if route == "systemone" else "state"] = "text"
+    transport = FakeTransport()
+
+    error = error_of(make_client(transport).decide, route, body, approve_billable=True)
+
+    assert error.category == "usage" and transport.calls == []
+
+
+@pytest.mark.parametrize("route", ["systemone", "decisions"])
+def test_documented_decision_keys_are_sent_and_nothing_else(route):
+    source = SYSTEMONE_BODY if route == "systemone" else DECISIONS_BODY
+    body = {**source, "model": generation.DECISION_MODEL, "stream": False}
+    answers = SYSTEMONE_ANSWERS if route == "systemone" else [{"probability": 0.5}]
+    transport = FakeTransport()
+    transport.add_json("POST", f"{BASE}/{route}", {"answers": answers})
+
+    make_client(transport).decide(route, body, approve_billable=True)
+
+    sent = json.loads(transport.calls[0][0].data)
+    assert set(sent) == set(source) | {"model", "stream"}
+
+
+def test_score_answers_with_a_fraction_and_unlisted_fields_pass_through_unchanged():
+    answers = {
+        "frustration": {
+            "score": 0.6928,
+            "confidence": 0.9,
+            "legend": {"0": "calm"},
+            "probabilities": {"calm": 0.1, "angry": 0.9},
+        }
+    }
+    transport = FakeTransport()
+    transport.add_json("POST", f"{BASE}/systemone", {"answers": answers})
+
+    result = make_client(transport).decide("systemone", SYSTEMONE_BODY, approve_billable=True)
+
+    assert result["answers"] == answers
 
 
 @pytest.mark.parametrize("route", ["systemone", "decisions"])
@@ -1200,7 +1292,7 @@ def test_skill_documents_follow_the_client_package_contract(name):
     assert frontmatter["name"] == name
     assert frontmatter["license"] == "MIT"
     assert frontmatter["compatibility"]
-    assert frontmatter["metadata"] == {"author": "KubeTEE-AI", "version": "0.1.1"}
+    assert frontmatter["metadata"] == {"author": "KubeTEE-AI", "version": "0.1.2"}
     assert frontmatter["allowed-tools"] == "Read, Glob, Grep"
     assert [grant.split(":", 1)[0] for grant in frontmatter["permissions"]][:2] == [
         "environment",
@@ -1241,6 +1333,7 @@ def test_video_document_states_the_cost_gate_and_the_api_facts():
     assert "`--aspect-ratio` is required" in document
     for absent in ("extra_params", "fl2va", "ref2va", "first frame", "last frame"):
         assert absent not in document
+    assert "through the command line a job the service rejected after accepting it" in document
 
 
 def test_image_and_decision_documents_state_their_response_facts():
@@ -1256,11 +1349,12 @@ def test_image_and_decision_documents_state_their_response_facts():
     assert "tens of megabytes" in image and "Do not print, paste, or load" in image
     for fact in ("`POST /v1/systemone`", "`POST /v1/decisions`", "text only", "`response_model`"):
         assert fact in decisions
-    assert (
-        "confidence" not in decisions
-        and "legend" not in decisions
-        and "provenance" not in decisions
-    )
+    assert "provenance" not in decisions
+    # The score is described as returned, with no invented scale.
+    assert "the score is a level index" not in decisions and "can be a fraction" in decisions
+    assert "| `confidence`, `legend` |" in decisions and "not confirmed here" in decisions
+    assert "refuses any other key" in decisions
+    assert "`extra_images_skipped`" in image
     assert "`partial_coverage: true`" in decisions and "still billed" in decisions
 
 
@@ -1269,6 +1363,7 @@ def test_compatibility_matrix_and_readme_list_each_new_skill(name):
     compatibility = (REPO_ROOT / "docs" / "COMPATIBILITY.md").read_text(encoding="utf-8")
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
 
+    assert f"| `{name}` | 0.1.2 |" in compatibility
     assert f"| `{name}` | 0.1.1 |" in compatibility
     # The released version stays listed as what the Hub serves.
     assert f"| `{name}` | 0.1.0 |" in compatibility

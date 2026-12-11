@@ -1,12 +1,18 @@
 # Public AMD SEV-SNP verification runbook
 
-Run from the `kubetee-attestation-verification` skill directory on POSIX.
-Replace placeholder paths deliberately. Keep captures and state outside all Git
-worktrees. Invoke each command separately through terminal and inspect its actual
-exit code before continuing. No command needs a credential.
+This audit verifies the gateway `llm.kubetee.ai`, not an individual model: no
+step shows which model answered a request or that a given answer is authentic.
 
-Each terminal call starts a new shell, so a variable set in one call is empty in
-the next. `$RUN`, `$STATE`, `$OLD_STATE`, `$NONCE`, `$MIN_REVISION`,
+Run from the `kubetee-attestation-verification` skill directory on POSIX.
+Replace placeholder paths deliberately. Keep the verifier source, captures and
+state outside the installed skill directory and outside all Git worktrees: an
+update of the skill replaces its directory and everything in it. Invoke each
+command separately through your shell tool and inspect its actual exit code
+before continuing. No command needs a credential. Git, Python 3.10+, Rust/Cargo,
+a C compiler and CMake must be installed.
+
+Each shell tool call starts a new shell, so a variable set in one call is empty in
+the next. `$WORK`, `$RUN`, `$STATE`, `$OLD_STATE`, `$NONCE`, `$MIN_REVISION`,
 `$MIN_REFERENCE_VERSION`, `$EAR_ISSUER` and `$EAR_PROFILE` below are
 placeholders: write the literal path or value in place of each one in every
 command. An empty `--min-revision ""` is an
@@ -32,6 +38,12 @@ written only by an unreleased 0.3.0 candidate, whose `init-state` took the
 registry floor from an unauthenticated registry: it is refused and not
 migrated, so bootstrap a new state in its place.
 
+Version 0.3.1 changes the instructions only; the helper, the verifier pin and
+the bundled lock are those of 0.3.0. Commands are run with "your shell tool"
+(no tool name is assumed), the verifier is cloned and built under `$WORK`
+outside the installed skill directory, and step 7 starts with a command that
+prints whether `appraisal.ear_token` is present.
+
 ## 1. Obtain and build the reviewed source pin
 
 There is no installer or prebuilt release in this contract.
@@ -44,31 +56,38 @@ The outer source commit and bundled dependency lock are distinct: the commit
 selects the verifier source and manifests, while the lock fixes resolved crate
 versions and checksums for those manifests. Verify the source HEAD first, then
 copy this package's lock into that source root and independently verify the
-copied bytes before building. Use a fresh clone at an absent `verifier-src`
+copied bytes before building.
+
+`WORK` must name an existing directory that you chose outside the installed
+skill directory, for example `/caller/chosen/kubetee-verifier-work`. Never clone
+into the skill directory: the next update of the skill would delete the source
+and the built verifier. Use a fresh clone at an absent `$WORK/verifier-src`
 path; stop rather than reusing a tree or overwriting an existing lockfile.
+The commands below still run from the skill directory, which is where
+`references/` and `scripts/` are.
 
 ```sh
-git clone https://github.com/KubeTEE-AI/kubetee-attestation-verifier.git verifier-src
+git clone https://github.com/KubeTEE-AI/kubetee-attestation-verifier.git "$WORK/verifier-src"
 ```
 
 ```sh
-git -C verifier-src checkout --detach 9f286f141c34b9c8792a64f95e591b217fa8196d
+git -C "$WORK/verifier-src" checkout --detach 9f286f141c34b9c8792a64f95e591b217fa8196d
 ```
 
 ```sh
-test "$(git -C verifier-src rev-parse HEAD)" = "9f286f141c34b9c8792a64f95e591b217fa8196d"
+test "$(git -C "$WORK/verifier-src" rev-parse HEAD)" = "9f286f141c34b9c8792a64f95e591b217fa8196d"
 ```
 
 ```sh
-test ! -e verifier-src/Cargo.lock
+test ! -e "$WORK/verifier-src/Cargo.lock"
 ```
 
 ```sh
-cp -n references/verifier-Cargo.lock verifier-src/Cargo.lock
+cp -n references/verifier-Cargo.lock "$WORK/verifier-src/Cargo.lock"
 ```
 
 ```sh
-python3 -c 'import hashlib,pathlib,sys; actual=hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest(); print(actual); sys.exit(actual != "9badc5ce0d907e8cf5615fef2bc5a22081a4a432af820ad255ff14f778cdc3d8")' verifier-src/Cargo.lock
+python3 -c 'import hashlib,pathlib,sys; actual=hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest(); print(actual); sys.exit(actual != "9badc5ce0d907e8cf5615fef2bc5a22081a4a432af820ad255ff14f778cdc3d8")' "$WORK/verifier-src/Cargo.lock"
 ```
 
 ```sh
@@ -87,11 +106,15 @@ ${CC:-cc} --version
 cmake --version
 ```
 
-Run the build with terminal `workdir` set to `/caller/chosen/verifier-src`:
+Run the build in the source directory. If your shell tool has a working-directory
+setting, set it to the literal `$WORK/verifier-src` path and run:
 
 ```sh
 cargo build --release --locked
 ```
+
+Otherwise run `cd "$WORK/verifier-src" && cargo build --release --locked` as one
+call, with the literal path.
 
 Require the HEAD check and no-existing-lock check to exit 0, and require the
 `cp -n` no-clobber copy to exit 0. The advance absence check is required even
@@ -361,12 +384,20 @@ evidence bodies, nonces, CHIP_ID values or model/service claims.
 
 ## 7. Verify offline and require actual verifier exit 0
 
-Run the following as its own terminal call. Shell `noclobber` protects the new
+First find out whether the evidence carries an EAR token, because that selects
+the command. This prints `ear_token present` or `ear_token absent`, by the same
+rule as the guard (the key `ear_token` inside an `appraisal` object):
+
+```sh
+python3 -c 'import json,sys; a=json.load(open(sys.argv[1],encoding="utf-8")).get("appraisal"); print("ear_token present" if isinstance(a,dict) and "ear_token" in a else "ear_token absent")' "$RUN/evidence.json"
+```
+
+Run the following as its own shell tool call. Shell `noclobber` protects the new
 report destination. The verifier reads the evidence's own AMD certificate
 chain and the exact reference/registry/leaf files.
 
 ```sh
-set -o noclobber; verifier-src/target/release/kubetee-attestation-verifier verify \
+set -o noclobber; "$WORK/verifier-src/target/release/kubetee-attestation-verifier" verify \
   --evidence "$RUN/evidence.json" \
   --kds=false \
   --reference "$RUN/reference.json" \
@@ -382,14 +413,14 @@ mask it with `|| true`, infer it from stdout, or run verdict/accept after a
 nonzero exit. A Python report parser cannot turn a failed verifier process into
 a successful attestation.
 
-If the evidence has no `appraisal.ear_token`, use that command unchanged. If
-that field is present, first pin an Attestation Service JWKS independently and
+If the check above printed `ear_token absent`, use that command unchanged. If
+it printed `ear_token present`, first pin an Attestation Service JWKS independently and
 select exact issuer/profile values. Require the bounded JWKS to be valid strict
 JSON with a nonempty object `keys` list, and both strings to be nonempty. Supply
 the same pins to the verifier:
 
 ```sh
-set -o noclobber; verifier-src/target/release/kubetee-attestation-verifier verify \
+set -o noclobber; "$WORK/verifier-src/target/release/kubetee-attestation-verifier" verify \
   --evidence "$RUN/evidence.json" \
   --kds=false \
   --reference "$RUN/reference.json" \
