@@ -3440,10 +3440,8 @@ def test_instructions_bind_the_collected_leaf_in_verdict_and_accept():
         # SKILL.md names the file in words for the same reason; the runbook gives the path.
         assert (
             SAME_LEAF_SENTENCE in words
-            or SAME_LEAF_SENTENCE.replace("`$RUN/tls_leaf.der`", "collected TLS leaf file")
-            in words
+            or SAME_LEAF_SENTENCE.replace("`$RUN/tls_leaf.der`", "collected TLS leaf file") in words
         )
-    assert SAME_LEAF_SENTENCE in runbook_words
         for overclaim in (
             # A matching manifest shows which bytes collect hashed, not which
             # connection supplied the leaf.
@@ -3455,6 +3453,7 @@ def test_instructions_bind_the_collected_leaf_in_verdict_and_accept():
             "every bound file to have",
         ):
             assert overclaim not in words
+    assert SAME_LEAF_SENTENCE in runbook_words
     assert LEAF_STRUCTURE_SENTENCE in runbook_words
     assert CAPTURE_FORMAT_SENTENCE in runbook_words
     assert UPGRADE_CAPTURE_SENTENCE in runbook_words
