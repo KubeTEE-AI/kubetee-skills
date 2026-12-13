@@ -9,6 +9,7 @@ config.yaml. Every document here is synthetic; nothing contacts a live service.
 import hashlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -117,12 +118,30 @@ def gateway_container(*, image=IMAGE, digest=None, env=None, args=None):
     }
 
 
-def make_initdata(*, role="litellm", containers=None, policy_tail=""):
+RULES = (
+    "package agent_policy\n"
+    "\n"
+    "default CopyFileRequest := false\n"
+    "default CreateContainerRequest := false\n"
+    "default ExecProcessRequest := false\n"
+    "default StartContainerRequest := true\n"
+    "default WriteStreamRequest := false\n"
+    "\n"
+    "CreateContainerRequest if {\n"
+    "\tp_oci.Process.Args == i_oci.Process.Args\n"
+    "}"
+)
+POD_PATTERNS = {
+    "hostname_regex": "^HOSTNAME=litellm-[a-z0-9]{5}$",
+    "pod_name_regex": "^POD_NAME=litellm-[a-z0-9]{5}$",
+    "initdata_env_regex": "^KUBETEE_INITDATA_B64=[A-Za-z0-9+/]+={0,2}$",
+}
+
+
+def make_initdata(*, role="litellm", containers=None, policy_tail="", rules=RULES, patterns=None):
     containers = [gateway_container()] if containers is None else containers
-    policy = (
-        "package agent_policy\n\ndefault AllowRequestsFailingPolicy := false\n"
-        "policy_data := " + json.dumps({"containers": containers}) + policy_tail
-    )
+    data = {**POD_PATTERNS, **(patterns or {}), "containers": containers}
+    policy = rules + "\npolicy_data := " + json.dumps(data) + policy_tail
     aa = '[token_configs]\n[token_configs.kbs]\nurl = "https://kbs.synthetic.invalid"'
     cdh = '[kbc]\nname = "cc_kbc"\nurl = "https://kbs.synthetic.invalid"'
     return (
@@ -132,6 +151,20 @@ def make_initdata(*, role="litellm", containers=None, policy_tail=""):
         f"\"cdh.toml\" = '''\n{cdh}\n'''\n"
         f"\"policy.rego\" = '''\n{policy}\n'''\n"
     ).encode()
+
+
+@pytest.fixture(autouse=True)
+def reviewed_synthetic_startup_and_rules(monkeypatch):
+    """Review the synthetic script and rules as this version reviewed the live ones."""
+
+    monkeypatch.setattr(
+        "attestation_audit.REVIEWED_STARTUP_SHA256",
+        frozenset({hashlib.sha256(SCRIPT.encode()).hexdigest()}),
+    )
+    monkeypatch.setattr(
+        "attestation_audit.REVIEWED_POLICY_RULES_SHA256",
+        frozenset({hashlib.sha256(RULES.encode()).hexdigest()}),
+    )
 
 
 def host_data_of(initdata):
@@ -238,7 +271,8 @@ def test_cli_prints_the_chain_and_each_privacy_setting_in_plain_words(
     code = main(["config", *cli_inputs(tmp_path / "capture"), "--documents", str(documents)])
     out = capsys.readouterr().out
     assert code == 0
-    assert out.count("CONFIG-CHAIN PASS") == 4
+    assert out.count("CONFIG-CHAIN PASS") == 5
+    assert "are ones this version reviewed" in out
     assert "PRIVACY as-documented general_settings.store_prompts_in_spend_logs = false" in out
     assert "prompts and responses are not written to the spend logs" in out
     assert out.count("PRIVACY as-documented") == len(PRIVACY_PINS)
@@ -415,6 +449,7 @@ def argv(script=SCRIPT, config_path="/run/kubetee-confidential/config.yaml", ext
         argv(script=SCRIPT.replace(CONFIG_STARTUP_LINES[2], "pass")),
         argv(config_path="/etc/litellm/config.yaml"),
         argv(extra=("--config", "/etc/litellm/config.yaml")),
+        argv(extra=("--config=/etc/litellm/config.yaml",)),
         ["/bin/sh", "-c", SCRIPT, "x", "y", "--config", "/run/kubetee-confidential/config.yaml"],
     ],
 )
@@ -474,7 +509,7 @@ def test_initdata_outside_the_generated_layout_is_rejected(change):
 def test_the_layout_reader_and_tomllib_agree_on_the_generated_layout():
     tomllib = pytest.importorskip("tomllib")
     initdata = make_initdata()
-    role, policy_data = parse_gateway_initdata(initdata)
+    role, policy_data, _ = parse_gateway_initdata(initdata)
     data = tomllib.loads(initdata.decode())["data"]
     assert role == data["role"] == "litellm"
     assert policy_data == json.loads(data["policy.rego"].split("\npolicy_data := ", 1)[1])
@@ -555,3 +590,104 @@ def test_an_absent_setting_is_reported_as_absent_not_as_documented():
 def test_list_values_must_be_plain_names():
     text = "litellm_settings:\n  success_callback:\n  - name: x\n"
     assert read_config_value(text, ("litellm_settings", "success_callback")) is UNREADABLE
+
+
+def test_the_shipped_reviewed_digests_are_sha256_hex():
+    import attestation_audit
+
+    shipped = [
+        *attestation_audit.__dict__["REVIEWED_STARTUP_SHA256"],
+        *attestation_audit.__dict__["REVIEWED_POLICY_RULES_SHA256"],
+    ]
+    # The autouse fixture replaced the module values; read the source instead.
+    source = (SCRIPT_DIR / "attestation_audit.py").read_text()
+    for name in ("REVIEWED_STARTUP_SHA256", "REVIEWED_POLICY_RULES_SHA256"):
+        block = source.split(name + " = frozenset(", 1)[1].split(")", 1)[0]
+        digests = re.findall(r'"([^"]*)"', block)
+        assert digests and all(re.fullmatch(r"[0-9a-f]{64}", d) for d in digests)
+    assert shipped
+
+
+def test_a_startup_script_this_version_did_not_review_is_not_verified(
+    tmp_path,
+    leaf,  # noqa: F811
+):
+    reviewed = SCRIPT + "\n# unreviewed change"
+    initdata = make_initdata(containers=[gateway_container(args=argv(script=reviewed))])
+    host_data = write_config_capture(tmp_path, leaf, initdata)
+    with pytest.raises(AuditError, match="startup script is not one this version reviewed"):
+        audit(tmp_path, published(host_data, initdata))
+
+
+def test_policy_rules_this_version_did_not_review_are_not_verified(tmp_path, leaf):  # noqa: F811
+    initdata = make_initdata(rules=RULES + "\n# unreviewed change")
+    host_data = write_config_capture(tmp_path, leaf, initdata)
+    with pytest.raises(AuditError, match="rules are not ones this version reviewed"):
+        audit(tmp_path, published(host_data, initdata))
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [
+        RULES.replace("default ExecProcessRequest := false", "default ExecProcessRequest := true"),
+        RULES.replace("default CopyFileRequest := false\n", ""),
+        RULES.replace(
+            "default CreateContainerRequest := false", "default CreateContainerRequest := true"
+        ),
+        RULES + "\ndefault WriteStreamRequest := true",
+        RULES + "\ndefault AllowRequestsFailingPolicy := true",
+        RULES + "\ndefault SetPolicyRequest := true",
+    ],
+)
+def test_rules_that_do_not_deny_by_default_are_rejected(rules):
+    with pytest.raises(AuditError, match="by default"):
+        parse_gateway_initdata(make_initdata(rules=rules))
+
+
+@pytest.mark.parametrize(
+    "patterns",
+    [
+        {"hostname_regex": ".*"},
+        {"pod_name_regex": "^POD_NAME=.*|^KUBETEE_CONFIG_SHA256=.*$"},
+        {"initdata_env_regex": "^KUBETEE_INITDATA_B64=.*"},
+        {"hostname_regex": 7},
+    ],
+)
+def test_per_pod_variable_patterns_must_be_anchored_to_their_own_names(patterns):
+    with pytest.raises(AuditError, match="anchored"):
+        parse_gateway_initdata(make_initdata(patterns=patterns))
+
+
+MULTILINE_HIDING = [
+    # PyYAML reads the indented key line as part of the quoted or flow node,
+    # so the setting is really absent (LiteLLM's default applies).
+    'litellm_settings:\n  foo: "x\n  turn_off_message_logging: true\n  "\n',
+    "litellm_settings:\n  foo: 'x\n  turn_off_message_logging: true\n  '\n",
+    "litellm_settings:\n  foo: [x,\n  turn_off_message_logging: true]\n",
+    'litellm_settings:\n  foo:\n    "x\n  turn_off_message_logging: true\n  "\n',
+    # The closing quote or bracket sits deeper, so every line at the key
+    # indent still looks like a key line: only the multi-line guard sees it.
+    'litellm_settings:\n  foo: "x\n  turn_off_message_logging: true\n  bar: z\n    y"\n',
+    "litellm_settings:\n  foo: [x,\n  turn_off_message_logging: true,\n  bar,\n    y]\n",
+    "litellm_settings:\n  foo: {a: x,\n  turn_off_message_logging: true,\n  bar: z,\n    b: y}\n",
+    # PyYAML also breaks lines at U+2028 and CR, and keeps the last of two
+    # equal keys: the second, hidden key line wins.
+    "litellm_settings:\n  turn_off_message_logging: true\n  foo: x\u2028  turn_off_message_logging: false\n",
+    "litellm_settings:\n  turn_off_message_logging: true\n  foo: x\r  turn_off_message_logging: false\n",
+]
+
+
+@pytest.mark.parametrize("text", MULTILINE_HIDING)
+def test_a_key_line_inside_a_multiline_node_is_never_reported_as_documented(text):
+    path = ("litellm_settings", "turn_off_message_logging")
+    try:
+        parsed = yaml.safe_load(text)["litellm_settings"].get("turn_off_message_logging")
+    except yaml.YAMLError:
+        parsed = "<yaml error>"
+    assert parsed is not True
+    assert read_config_value(text, path) is UNREADABLE
+    lines, _ = privacy_report(text)
+    assert any(
+        line.startswith("PRIVACY DIFFERS litellm_settings.turn_off_message_logging")
+        for line in lines
+    )

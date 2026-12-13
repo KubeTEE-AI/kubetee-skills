@@ -2101,6 +2101,36 @@ CONFIG_STARTUP_LINES = (
     'if hashlib.sha256(config).hexdigest() != env["KUBETEE_CONFIG_SHA256"]:',
     f'write("{SERVED_CONFIG}", config, 0o444)',
 )
+# The startup script and the agent policy rules (policy.rego before its
+# policy_data block) decide whether the pinned KUBETEE_CONFIG_SHA256 is
+# enforced, and no structural check can prove that of arbitrary code. This
+# version accepts only the ones it reviewed, by SHA-256 of their exact text:
+# the script reads the mounted config, exits on a digest mismatch and starts
+# the gateway on the verified copy only; the rules admit a container only with
+# its pinned argv and exact environment, and deny exec, file copies and stdin
+# writes by default. A gateway release that changes either one is reported as
+# not verified until a version of this skill that reviewed it is installed.
+REVIEWED_STARTUP_SHA256 = frozenset(
+    {"5d90b4f27f7b7c58c0a2b8f820d29b2eab59b5d5d2aba7b379aa17b6297197d3"}
+)
+REVIEWED_POLICY_RULES_SHA256 = frozenset(
+    {"340b1b97594e9967fc92113fe46b3605201b84c6d1790ff18e9f36dacb1e5267"}
+)
+# Requests the rules must deny by default, checked as defense in depth.
+DENIED_BY_DEFAULT = (
+    "CreateContainerRequest",
+    "ExecProcessRequest",
+    "CopyFileRequest",
+    "WriteStreamRequest",
+)
+NEVER_ALLOWED_BY_DEFAULT = ("AllowRequestsFailingPolicy", "SetPolicyRequest")
+# The per-pod variables the rules admit by pattern; each pattern must be
+# anchored to its own name so none can admit another KUBETEE_CONFIG_SHA256.
+POD_ENV_PATTERNS = {
+    "hostname_regex": "^HOSTNAME=",
+    "pod_name_regex": "^POD_NAME=",
+    "initdata_env_regex": "^KUBETEE_INITDATA_B64=",
+}
 IMAGE_REF_RE = re.compile(
     r"ghcr\.io/kubetee-ai/litellm-database:[A-Za-z0-9._+-]+@sha256:[0-9a-f]{64}\Z"
 )
@@ -2196,8 +2226,8 @@ def _report_host_data(evidence: dict[str, Any]) -> str:
     return bytes(value).hex()
 
 
-def parse_gateway_initdata(initdata: bytes) -> tuple[str, dict[str, Any]]:
-    """(role, policy_data) of an InitData in the release chain's exact layout."""
+def parse_gateway_initdata(initdata: bytes) -> tuple[str, dict[str, Any], str]:
+    """(role, policy_data, rules SHA-256) of an InitData in the release chain's exact layout."""
 
     if len(initdata) > CONFIG_MAX_BYTES:
         raise AuditError("initdata.toml exceeds its byte limit")
@@ -2230,14 +2260,39 @@ def parse_gateway_initdata(initdata: bytes) -> tuple[str, dict[str, Any]]:
             raise AuditError("initdata.toml layout check and TOML parser disagree")
     if policy.count(POLICY_DATA_MARKER) != 1:
         raise AuditError("the agent policy must contain exactly one policy_data block")
-    policy_data = _json_object(policy.split(POLICY_DATA_MARKER, 1)[1], "agent policy_data")
+    rules, _, data_text = policy.partition(POLICY_DATA_MARKER)
+    policy_data = _json_object(data_text, "agent policy_data")
     if not isinstance(policy_data.get("containers"), list):
         raise AuditError("agent policy_data has no containers list")
-    return role, policy_data
+    _check_policy_rules(rules)
+    for key, prefix in POD_ENV_PATTERNS.items():
+        pattern = policy_data.get(key)
+        if (
+            not isinstance(pattern, str)
+            or not pattern.startswith(prefix)
+            or not pattern.endswith("$")
+            or "|" in pattern
+        ):
+            raise AuditError(f"agent policy_data {key} is not anchored to its own variable")
+    return role, policy_data, hashlib.sha256(rules.encode("utf-8")).hexdigest()
 
 
-def pinned_gateway(policy_data: dict[str, Any]) -> tuple[str, str]:
-    """(image reference, pinned config SHA-256) of the single litellm container."""
+def _check_policy_rules(rules: str) -> None:
+    defaults: dict[str, list[str]] = {}
+    for line in rules.split("\n"):
+        match = re.fullmatch(r"default ([A-Za-z]+) := (\S+)", line)
+        if match:
+            defaults.setdefault(match.group(1), []).append(match.group(2))
+    for name in DENIED_BY_DEFAULT:
+        if defaults.get(name) != ["false"]:
+            raise AuditError(f"the agent policy rules do not deny {name} by default")
+    for name in NEVER_ALLOWED_BY_DEFAULT:
+        if "true" in defaults.get(name, []):
+            raise AuditError(f"the agent policy rules allow {name} by default")
+
+
+def pinned_gateway(policy_data: dict[str, Any]) -> tuple[str, str, str]:
+    """(image reference, pinned config SHA-256, startup script SHA-256) of the litellm container."""
 
     pinned = []
     for entry in policy_data["containers"]:
@@ -2269,13 +2324,19 @@ def pinned_gateway(policy_data: dict[str, Any]) -> tuple[str, str]:
     if (
         args[:4] != ["/app/.venv/bin/python", "-I", "-S", "-c"]
         or args[5:7] != ["--config", SERVED_CONFIG]
-        or args.count("--config") != 1
+        or any(not isinstance(item, str) or item.startswith("--config") for item in args[7:])
         or any(script.splitlines().count(line) != 1 for line in CONFIG_STARTUP_LINES)
     ):
         raise AuditError(
             "the pinned litellm argv does not check the config digest and serve only that file"
         )
-    return image, values[0]
+    startup_sha256 = hashlib.sha256(script.encode("utf-8")).hexdigest()
+    if startup_sha256 not in REVIEWED_STARTUP_SHA256:
+        raise AuditError(
+            "the pinned litellm startup script is not one this version reviewed; "
+            "install a version of this skill that reviewed this release"
+        )
+    return image, values[0], startup_sha256
 
 
 def _reference_image(reference: dict[str, Any], host_data: str) -> str:
@@ -2315,10 +2376,15 @@ def verify_config_chain(
     initdata_sha384 = hashlib.sha384(initdata).hexdigest()
     if initdata_sha384[:64] != host_data:
         raise AuditError("sha384(initdata.toml)[:32] is not the verified report HOST_DATA")
-    role, policy_data = parse_gateway_initdata(initdata)
+    role, policy_data, rules_sha256 = parse_gateway_initdata(initdata)
     if role != GATEWAY_ROLE:
         raise AuditError("initdata.toml is not the production gateway's InitData")
-    image, pinned = pinned_gateway(policy_data)
+    if rules_sha256 not in REVIEWED_POLICY_RULES_SHA256:
+        raise AuditError(
+            "the agent policy rules are not ones this version reviewed; "
+            "install a version of this skill that reviewed this release"
+        )
+    image, pinned, startup_sha256 = pinned_gateway(policy_data)
     if image != expected_image:
         raise AuditError("the InitData pins another image than the signed reference names")
     config_sha256 = hashlib.sha256(config).hexdigest()
@@ -2335,6 +2401,8 @@ def verify_config_chain(
         "image_ref": image,
         "initdata_sha384": initdata_sha384,
         "config_sha256": config_sha256,
+        "rules_sha256": rules_sha256,
+        "startup_sha256": startup_sha256,
         "config_text": text,
         "served_initdata_compared": served_initdata is not None,
     }
@@ -2356,6 +2424,24 @@ def _indent(line: str) -> int:
     return len(line) - len(line.lstrip(" "))
 
 
+def _opens_multiline_node(bare: str) -> bool:
+    """Whether a line starts a node that can continue onto lines at any indent.
+
+    Quoted and flow scalars may carry what looks like a key line at the key
+    indent while YAML reads it as part of a string or flow collection; block
+    scalars, anchors, aliases, tags and explicit keys are likewise outside the
+    layout. One such node anywhere makes the whole document unreadable.
+    """
+
+    while bare.startswith("- "):
+        bare = bare[2:].lstrip(" ")
+    match = re.fullmatch(r"[A-Za-z0-9_]+:(?: +(.*))?", bare)
+    value = match.group(1) if match else bare
+    if value is None or value in ("", "[]", "{}"):
+        return False
+    return value[0] in "\"'[]{}|>&*!?%@`,#"
+
+
 def read_config_value(text: str, path: tuple[str, ...]) -> Any:
     """Read one mapping path from Helm-rendered (toYaml) YAML, or None if absent.
 
@@ -2365,6 +2451,8 @@ def read_config_value(text: str, path: tuple[str, ...]) -> Any:
     or flow keys, merge keys, documents markers, or a repeated key.
     """
 
+    if any(mark in text for mark in ("\r", "\x85", "\u2028", "\u2029", "\ufeff")):
+        return UNREADABLE
     lines = text.split("\n")
     for line in lines:
         bare = line.lstrip(" ")
@@ -2373,6 +2461,7 @@ def read_config_value(text: str, path: tuple[str, ...]) -> Any:
             or bare.startswith("#")
             or line.startswith(("---", "...", "%"))
             or re.match(r"(?:- )?<<\s*:", bare)
+            or _opens_multiline_node(bare)
         ):
             return UNREADABLE
     start, end, indent = 0, len(lines), 0
@@ -2703,6 +2792,10 @@ def main(argv: list[str] | None = None) -> int:
                 f"CONFIG-CHAIN PASS config.yaml sha256 {result['config_sha256']} = "
                 f"{CONFIG_DIGEST_ENV} pinned for the litellm container, whose pinned "
                 "startup refuses any other file"
+            )
+            print(
+                f"CONFIG-CHAIN PASS startup script sha256 {result['startup_sha256']} and agent "
+                f"policy rules sha256 {result['rules_sha256']} are ones this version reviewed"
             )
             if result["served_initdata_compared"]:
                 print(

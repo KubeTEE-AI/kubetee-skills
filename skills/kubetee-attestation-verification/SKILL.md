@@ -166,7 +166,13 @@ one call is gone in the next.
      one the signed reference names for this HOST_DATA;
    - that container's pinned startup reads the mounted config, exits unless
      its SHA-256 equals the pinned `KUBETEE_CONFIG_SHA256`, and starts the
-     gateway on that copy only;
+     gateway on that copy only. Because no structural check can prove what
+     code does, the startup script and the agent policy rules must be ones
+     this version reviewed, by SHA-256: a release that changes either is
+     `CONFIG NOT VERIFIED` until a skill version that reviewed it is
+     installed. The rules must also deny container creation, exec, file
+     copies and stdin writes by default, and the policy's per-pod variable
+     patterns must be anchored to their own names;
    - SHA-256 of `config.yaml` equals the pinned `KUBETEE_CONFIG_SHA256`;
    - when the evidence carries `vm_config.initdata_toml`, it is the published
      InitData byte for byte.
@@ -279,7 +285,10 @@ with that InitData, and that its pinned startup accepts only that
 an operator stores in the gateway database at run time (models, keys, teams
 and other database-backed settings) are not in it and are not covered. The
 settings reader is deliberately narrow, not a YAML parser: a value in a form it
-does not read is reported as differing, never as documented. The published
+does not read is reported as differing, never as documented. A quoted, flow or
+block node, an anchor, alias or tag, or a CR, NEL, U+2028/2029 or BOM anywhere
+in the file makes every setting unreadable, because such a node can carry what
+looks like a key line. The published
 documents are fetched over validated HTTPS; their integrity comes from the
 digests checked against the report, not from the transport.
 
