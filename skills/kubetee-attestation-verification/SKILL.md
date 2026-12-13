@@ -167,8 +167,9 @@ one call is gone in the next.
    - that container's pinned startup reads the mounted config, exits unless
      its SHA-256 equals the pinned `KUBETEE_CONFIG_SHA256`, and starts the
      gateway on that copy only. Because no structural check can prove what
-     code does, the startup script and the agent policy rules must be ones
-     this version reviewed, by SHA-256: a release that changes either is
+     code does, the whole startup argv (interpreter, script and every
+     argument) and the agent policy rules must be ones this version
+     reviewed, by SHA-256: a release that changes either is
      `CONFIG NOT VERIFIED` until a skill version that reviewed it is
      installed. The rules must also deny container creation, exec, file
      copies and stdin writes by default, and the policy's per-pod variable

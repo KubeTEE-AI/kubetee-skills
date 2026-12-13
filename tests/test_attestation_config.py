@@ -90,6 +90,23 @@ SCRIPT = "\n".join(
 )
 
 
+DEFAULT_ARGS = [
+    "/app/.venv/bin/python",
+    "-I",
+    "-S",
+    "-c",
+    SCRIPT,
+    "--config",
+    "/run/kubetee-confidential/config.yaml",
+    "--port",
+    "4000",
+]
+
+
+def argv_digest(args):
+    return hashlib.sha256(json.dumps(args, separators=(",", ":")).encode()).hexdigest()
+
+
 def gateway_container(*, image=IMAGE, digest=None, env=None, args=None):
     digest = hashlib.sha256(CONFIG).hexdigest() if digest is None else digest
     return {
@@ -100,19 +117,7 @@ def gateway_container(*, image=IMAGE, digest=None, env=None, args=None):
             },
             "Process": {
                 "Env": env if env is not None else ["PATH=/bin", f"KUBETEE_CONFIG_SHA256={digest}"],
-                "Args": args
-                if args is not None
-                else [
-                    "/app/.venv/bin/python",
-                    "-I",
-                    "-S",
-                    "-c",
-                    SCRIPT,
-                    "--config",
-                    "/run/kubetee-confidential/config.yaml",
-                    "--port",
-                    "4000",
-                ],
+                "Args": list(DEFAULT_ARGS) if args is None else args,
             },
         }
     }
@@ -159,7 +164,7 @@ def reviewed_synthetic_startup_and_rules(monkeypatch):
 
     monkeypatch.setattr(
         "attestation_audit.REVIEWED_STARTUP_SHA256",
-        frozenset({hashlib.sha256(SCRIPT.encode()).hexdigest()}),
+        frozenset({argv_digest(DEFAULT_ARGS)}),
     )
     monkeypatch.setattr(
         "attestation_audit.REVIEWED_POLICY_RULES_SHA256",
@@ -450,6 +455,8 @@ def argv(script=SCRIPT, config_path="/run/kubetee-confidential/config.yaml", ext
         argv(config_path="/etc/litellm/config.yaml"),
         argv(extra=("--config", "/etc/litellm/config.yaml")),
         argv(extra=("--config=/etc/litellm/config.yaml",)),
+        argv(extra=("-c", "/etc/litellm/config.yaml")),
+        argv(extra=("-c/etc/litellm/config.yaml",)),
         ["/bin/sh", "-c", SCRIPT, "x", "y", "--config", "/run/kubetee-confidential/config.yaml"],
     ],
 )
@@ -457,10 +464,13 @@ def test_the_pinned_startup_must_check_the_digest_and_serve_only_that_file(
     tmp_path,
     leaf,  # noqa: F811
     args,
+    monkeypatch,
 ):
+    # Count this argv as reviewed: the structural guard alone must refuse it.
+    monkeypatch.setattr("attestation_audit.REVIEWED_STARTUP_SHA256", frozenset({argv_digest(args)}))
     initdata = make_initdata(containers=[gateway_container(args=args)])
     host_data = write_config_capture(tmp_path, leaf, initdata)
-    with pytest.raises(AuditError, match="startup|argv"):
+    with pytest.raises(AuditError, match="does not check the config digest"):
         audit(tmp_path, published(host_data, initdata))
 
 
@@ -608,14 +618,22 @@ def test_the_shipped_reviewed_digests_are_sha256_hex():
     assert shipped
 
 
-def test_a_startup_script_this_version_did_not_review_is_not_verified(
+@pytest.mark.parametrize(
+    "args",
+    [
+        [*DEFAULT_ARGS[:4], SCRIPT + "\n# unreviewed change", *DEFAULT_ARGS[5:]],
+        [*DEFAULT_ARGS, "--debug"],
+        [*DEFAULT_ARGS[:-1], "4001"],
+    ],
+)
+def test_a_startup_argv_this_version_did_not_review_is_not_verified(
     tmp_path,
     leaf,  # noqa: F811
+    args,
 ):
-    reviewed = SCRIPT + "\n# unreviewed change"
-    initdata = make_initdata(containers=[gateway_container(args=argv(script=reviewed))])
+    initdata = make_initdata(containers=[gateway_container(args=args)])
     host_data = write_config_capture(tmp_path, leaf, initdata)
-    with pytest.raises(AuditError, match="startup script is not one this version reviewed"):
+    with pytest.raises(AuditError, match="startup argv is not one this version reviewed"):
         audit(tmp_path, published(host_data, initdata))
 
 
@@ -670,6 +688,10 @@ MULTILINE_HIDING = [
     'litellm_settings:\n  foo: "x\n  turn_off_message_logging: true\n  bar: z\n    y"\n',
     "litellm_settings:\n  foo: [x,\n  turn_off_message_logging: true,\n  bar,\n    y]\n",
     "litellm_settings:\n  foo: {a: x,\n  turn_off_message_logging: true,\n  bar: z,\n    b: y}\n",
+    # A key with characters beyond [A-Za-z0-9_] deeper in another section
+    # opens a quoted node that swallows the whole litellm_settings block.
+    'mcp_servers:\n  x:\n    foo-bar: "a\nlitellm_settings:\n  turn_off_message_logging: true\n  zz: b"\n',
+    "mcp_servers:\n  x:\n    foo.bar: 'a\nlitellm_settings:\n  turn_off_message_logging: true\n  zz: b'\n",
     # PyYAML also breaks lines at U+2028 and CR, and keeps the last of two
     # equal keys: the second, hidden key line wins.
     "litellm_settings:\n  turn_off_message_logging: true\n  foo: x\u2028  turn_off_message_logging: false\n",
@@ -681,7 +703,8 @@ MULTILINE_HIDING = [
 def test_a_key_line_inside_a_multiline_node_is_never_reported_as_documented(text):
     path = ("litellm_settings", "turn_off_message_logging")
     try:
-        parsed = yaml.safe_load(text)["litellm_settings"].get("turn_off_message_logging")
+        section = yaml.safe_load(text).get("litellm_settings") or {}
+        parsed = section.get("turn_off_message_logging")
     except yaml.YAMLError:
         parsed = "<yaml error>"
     assert parsed is not True

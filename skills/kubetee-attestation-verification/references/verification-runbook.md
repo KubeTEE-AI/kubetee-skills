@@ -729,7 +729,7 @@ The chain it checks:
 | InitData | the generated layout (`algorithm = "sha384"`, `version = "0.1.0"`, `[data]` with `role`, `aa.toml`, `cdh.toml`, `policy.rego`); role `litellm`; on Python 3.11+ `tomllib` must parse the same values |
 | Agent policy | one `policy_data` block; exactly one `litellm` container; the rules (the text before `policy_data`) have a SHA-256 this version reviewed, and deny `CreateContainerRequest`, `ExecProcessRequest`, `CopyFileRequest` and `WriteStreamRequest` by default, with no `AllowRequestsFailingPolicy` or `SetPolicyRequest` default of `true`; `hostname_regex`, `pod_name_regex` and `initdata_env_regex` are anchored to their own variable names |
 | Image | the container's pinned image is the `image_ref` the signed reference names for this HOST_DATA (its current tuple or one release entry) |
-| Startup | the pinned argv is `python -I -S -c <script> --config /run/kubetee-confidential/config.yaml …` with no other `--config` argument; the script has a SHA-256 this version reviewed, and contains the lines that read `/etc/litellm/config.yaml`, exit unless its SHA-256 equals `KUBETEE_CONFIG_SHA256`, and write it to `/run/kubetee-confidential/config.yaml` |
+| Startup | the pinned argv is `python -I -S -c <script> --config /run/kubetee-confidential/config.yaml …` with no later `--config` or `-c` argument; the whole argv has a SHA-256 this version reviewed (over its compact JSON array, `json.dumps(args, separators=(",", ":"))`), and the script and contains the lines that read `/etc/litellm/config.yaml`, exit unless its SHA-256 equals `KUBETEE_CONFIG_SHA256`, and write it to `/run/kubetee-confidential/config.yaml` |
 | Config | `sha256(config.yaml)` equals the one `KUBETEE_CONFIG_SHA256` value pinned in the container's environment |
 | Served copy | when present, `evidence.vm_config.initdata_toml` equals the published InitData byte for byte |
 
@@ -739,7 +739,7 @@ Output on a verified chain:
 CONFIG-CHAIN PASS host_data <hex> = sha384(initdata.toml)[:32], read from the verified SNP report
 CONFIG-CHAIN PASS image <image_ref> pinned by the InitData agent policy is the one the signed reference names
 CONFIG-CHAIN PASS config.yaml sha256 <hex> = KUBETEE_CONFIG_SHA256 pinned for the litellm container, whose pinned startup refuses any other file
-CONFIG-CHAIN PASS startup script sha256 <hex> and agent policy rules sha256 <hex> are ones this version reviewed
+CONFIG-CHAIN PASS startup argv sha256 <hex> and agent policy rules sha256 <hex> are ones this version reviewed
 CONFIG-CHAIN PASS the evidence's vm_config.initdata_toml is the published one
 PRIVACY as-documented <setting> = <value>: <meaning>
 ...
@@ -771,10 +771,12 @@ configuration was never published) or an input is unreadable. Exit 2 is never
 a pass, and no privacy setting is printed with it.
 
 Why reviewed digests: whether the pinned `KUBETEE_CONFIG_SHA256` is enforced
-depends on what the startup script and the policy rules do, which no
+depends on what the startup argv and the policy rules do, which no
 structural check can prove. Each skill version lists the digests it reviewed.
-A gateway release that changes the script or the rules is reported as
-`CONFIG NOT VERIFIED` until a skill version that reviewed it is installed;
+A gateway release that changes the argv or the rules is reported as
+`CONFIG NOT VERIFIED` until a skill version that reviewed it is installed
+(a change to any argument after the script counts too: the gateway CLI also
+reads `-c` as `--config`);
 read the script and rules in the published `initdata.toml` if you want to
 judge them yourself.
 

@@ -2110,8 +2110,11 @@ CONFIG_STARTUP_LINES = (
 # its pinned argv and exact environment, and deny exec, file copies and stdin
 # writes by default. A gateway release that changes either one is reported as
 # not verified until a version of this skill that reviewed it is installed.
+# The startup digest covers the whole argv (interpreter, script and every
+# argument after it): SHA-256 of its compact JSON array,
+# json.dumps(args, separators=(",", ":")), ASCII-escaped.
 REVIEWED_STARTUP_SHA256 = frozenset(
-    {"5d90b4f27f7b7c58c0a2b8f820d29b2eab59b5d5d2aba7b379aa17b6297197d3"}
+    {"8dd34b25cb7a1a06fdff312b9038fce0ebca6fd3d7ca33e1d9aee0573c311c4e"}
 )
 REVIEWED_POLICY_RULES_SHA256 = frozenset(
     {"340b1b97594e9967fc92113fe46b3605201b84c6d1790ff18e9f36dacb1e5267"}
@@ -2324,16 +2327,18 @@ def pinned_gateway(policy_data: dict[str, Any]) -> tuple[str, str, str]:
     if (
         args[:4] != ["/app/.venv/bin/python", "-I", "-S", "-c"]
         or args[5:7] != ["--config", SERVED_CONFIG]
-        or any(not isinstance(item, str) or item.startswith("--config") for item in args[7:])
+        or any(
+            not isinstance(item, str) or item.startswith(("--config", "-c")) for item in args[7:]
+        )
         or any(script.splitlines().count(line) != 1 for line in CONFIG_STARTUP_LINES)
     ):
         raise AuditError(
             "the pinned litellm argv does not check the config digest and serve only that file"
         )
-    startup_sha256 = hashlib.sha256(script.encode("utf-8")).hexdigest()
+    startup_sha256 = hashlib.sha256(json.dumps(args, separators=(",", ":")).encode()).hexdigest()
     if startup_sha256 not in REVIEWED_STARTUP_SHA256:
         raise AuditError(
-            "the pinned litellm startup script is not one this version reviewed; "
+            "the pinned litellm startup argv is not one this version reviewed; "
             "install a version of this skill that reviewed this release"
         )
     return image, values[0], startup_sha256
@@ -2433,13 +2438,18 @@ def _opens_multiline_node(bare: str) -> bool:
     layout. One such node anywhere makes the whole document unreadable.
     """
 
+    starts = "\"'[]{}|>&*!?%@`,#"
     while bare.startswith("- "):
         bare = bare[2:].lstrip(" ")
-    match = re.fullmatch(r"[A-Za-z0-9_]+:(?: +(.*))?", bare)
-    value = match.group(1) if match else bare
-    if value is None or value in ("", "[]", "{}"):
+    if bare and bare[0] in starts:
+        return True
+    # A plain key cannot contain ": ", so a value starts after the first one,
+    # whatever characters the key holds.
+    _, separator, value = bare.partition(": ")
+    value = value.lstrip(" ") if separator else ""
+    if value in ("", "[]", "{}"):
         return False
-    return value[0] in "\"'[]{}|>&*!?%@`,#"
+    return value[0] in starts
 
 
 def read_config_value(text: str, path: tuple[str, ...]) -> Any:
@@ -2794,7 +2804,7 @@ def main(argv: list[str] | None = None) -> int:
                 "startup refuses any other file"
             )
             print(
-                f"CONFIG-CHAIN PASS startup script sha256 {result['startup_sha256']} and agent "
+                f"CONFIG-CHAIN PASS startup argv sha256 {result['startup_sha256']} and agent "
                 f"policy rules sha256 {result['rules_sha256']} are ones this version reviewed"
             )
             if result["served_initdata_compared"]:
