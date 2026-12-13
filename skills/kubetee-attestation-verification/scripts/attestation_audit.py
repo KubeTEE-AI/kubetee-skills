@@ -2076,6 +2076,447 @@ def accept_audit(
         return updated
 
 
+# --- The gateway's attested configuration -----------------------------------
+#
+# HOST_DATA in the AMD-signed report is the first 32 bytes of SHA-384 over the
+# gateway's exact InitData TOML. The Kata agent policy inside that TOML pins the
+# litellm container's argv (a startup script that refuses a config.yaml whose
+# SHA-256 is not KUBETEE_CONFIG_SHA256, then serves that file) and its
+# environment (the KUBETEE_CONFIG_SHA256 value). kubetee.ai publishes both
+# documents per host_data; this check needs no signature over them, because
+# the verified report is the trust root.
+
+CONFIG_URL = "https://kubetee.ai/.well-known/tee-gateway-configs/{host_data}/{name}"
+CONFIG_DOCUMENTS = ("initdata.toml", "config.yaml")
+CONFIG_MAX_BYTES = 1024 * 1024
+GATEWAY_ROLE = "litellm"
+GATEWAY_CONTAINER = "litellm"
+CONFIG_DIGEST_ENV = "KUBETEE_CONFIG_SHA256"
+POLICY_DATA_MARKER = "\npolicy_data := "
+SERVED_CONFIG = "/run/kubetee-confidential/config.yaml"
+# The startup script lines that make KUBETEE_CONFIG_SHA256 binding: it reads
+# the mounted file, exits on a digest mismatch and serves only that copy.
+CONFIG_STARTUP_LINES = (
+    'config = open("/etc/litellm/config.yaml", "rb").read()',
+    'if hashlib.sha256(config).hexdigest() != env["KUBETEE_CONFIG_SHA256"]:',
+    f'write("{SERVED_CONFIG}", config, 0o444)',
+)
+IMAGE_REF_RE = re.compile(
+    r"ghcr\.io/kubetee-ai/litellm-database:[A-Za-z0-9._+-]+@sha256:[0-9a-f]{64}\Z"
+)
+HEX64_RE = re.compile(r"[0-9a-f]{64}\Z")
+# The exact layout the release chain generates (encode-initdata.py assemble):
+# three TOML literal multi-line strings that cannot contain ''' themselves.
+_LITERAL = r"'''\n((?:(?!''')[^\x00-\x08\x0b-\x1f\x7f])*)\n'''\n"
+INITDATA_RE = re.compile(
+    r'algorithm = "sha384"\nversion = "0\.1\.0"\n\n\[data\]\n'
+    r'role = "([a-z0-9-]{1,63})"\n'
+    r'"aa\.toml" = ' + _LITERAL + r'"cdh\.toml" = ' + _LITERAL + r'"policy\.rego" = ' + _LITERAL,
+    re.DOTALL,
+)
+NOT_VERIFIED = "CONFIG NOT VERIFIED: "
+# Privacy settings read from the verified config.yaml: path, documented value,
+# and what that value means, in plain words.
+PRIVACY_PINS: tuple[tuple[tuple[str, ...], Any, str], ...] = (
+    (
+        ("general_settings", "store_prompts_in_spend_logs"),
+        False,
+        "prompts and responses are not written to the spend logs",
+    ),
+    (
+        ("litellm_settings", "turn_off_message_logging"),
+        True,
+        "message content is kept out of logging callbacks",
+    ),
+    (
+        ("general_settings", "disable_requester_ip_address_logging"),
+        True,
+        "the caller's IP address is not logged",
+    ),
+    (
+        ("litellm_settings", "cache"),
+        False,
+        "responses are not cached",
+    ),
+    (
+        ("litellm_settings", "log_raw_request_response"),
+        False,
+        "raw provider requests and responses are not logged",
+    ),
+    (
+        ("litellm_settings", "json_logs_include_request"),
+        False,
+        "JSON logs do not include the request",
+    ),
+    (
+        ("litellm_settings", "set_verbose"),
+        False,
+        "verbose debug logging is off",
+    ),
+    (
+        ("litellm_settings", "success_callback"),
+        [],
+        "no external logging callback runs on success",
+    ),
+    (
+        ("litellm_settings", "failure_callback"),
+        [],
+        "no external logging callback runs on failure",
+    ),
+    (
+        ("general_settings", "spend_logs_metadata_fields", "exclude"),
+        ["mcp_tool_call_metadata"],
+        "MCP tool-call arguments and results are left out of spend-log metadata",
+    ),
+    (
+        ("model_list",),
+        [],
+        "no model or provider credential is defined in the file (models are database rows)",
+    ),
+)
+# Callbacks are listed by name; the reader judges whether each is acceptable.
+CALLBACKS_PATH = ("litellm_settings", "callbacks")
+_YAML_KEY_RE = re.compile(r"( *)([A-Za-z0-9_]+):(?: (.*))?\Z")
+_YAML_ITEM_RE = re.compile(r"( *)- (.*)\Z")
+_YAML_PLAIN_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./:-]{0,127}\Z")
+UNREADABLE = object()
+
+
+def _report_host_data(evidence: dict[str, Any]) -> str:
+    """The 32-byte HOST_DATA of the report the verifier's amd-chain check covered."""
+
+    report = _object_at(evidence, ("evidence", "snp", "attestation_report"))
+    value = report.get("host_data")
+    if (
+        not isinstance(value, list)
+        or len(value) != 32
+        or any(type(item) is not int or not 0 <= item <= 255 for item in value)
+    ):
+        raise AuditError("evidence report host_data must be an array of 32 bytes")
+    return bytes(value).hex()
+
+
+def parse_gateway_initdata(initdata: bytes) -> tuple[str, dict[str, Any]]:
+    """(role, policy_data) of an InitData in the release chain's exact layout."""
+
+    if len(initdata) > CONFIG_MAX_BYTES:
+        raise AuditError("initdata.toml exceeds its byte limit")
+    try:
+        text = initdata.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise AuditError("initdata.toml is not UTF-8") from exc
+    match = INITDATA_RE.fullmatch(text)
+    if match is None:
+        raise AuditError("initdata.toml is not in the gateway's generated InitData layout")
+    role, policy = match.group(1), match.group(4)
+    try:
+        import tomllib  # Python 3.11+: an independent parse must agree.
+    except ImportError:
+        tomllib = None
+    if tomllib is not None:
+        try:
+            parsed = tomllib.loads(text)
+        except tomllib.TOMLDecodeError as exc:
+            raise AuditError("initdata.toml is not valid TOML") from exc
+        data = parsed.get("data")
+        if (
+            parsed.get("algorithm") != "sha384"
+            or parsed.get("version") != "0.1.0"
+            or not isinstance(data, dict)
+            or set(data) != {"role", "aa.toml", "cdh.toml", "policy.rego"}
+            or data["role"] != role
+            or data["policy.rego"] != policy + "\n"
+        ):
+            raise AuditError("initdata.toml layout check and TOML parser disagree")
+    if policy.count(POLICY_DATA_MARKER) != 1:
+        raise AuditError("the agent policy must contain exactly one policy_data block")
+    policy_data = _json_object(policy.split(POLICY_DATA_MARKER, 1)[1], "agent policy_data")
+    if not isinstance(policy_data.get("containers"), list):
+        raise AuditError("agent policy_data has no containers list")
+    return role, policy_data
+
+
+def pinned_gateway(policy_data: dict[str, Any]) -> tuple[str, str]:
+    """(image reference, pinned config SHA-256) of the single litellm container."""
+
+    pinned = []
+    for entry in policy_data["containers"]:
+        oci = entry.get("OCI") if isinstance(entry, dict) else None
+        annotations = oci.get("Annotations") if isinstance(oci, dict) else None
+        if (
+            isinstance(annotations, dict)
+            and annotations.get("io.kubernetes.cri.container-name") == GATEWAY_CONTAINER
+        ):
+            pinned.append(oci)
+    if len(pinned) != 1:
+        raise AuditError("the agent policy must pin exactly one litellm container")
+    oci = pinned[0]
+    image = oci["Annotations"].get("io.kubernetes.cri.image-name")
+    if not isinstance(image, str) or IMAGE_REF_RE.fullmatch(image) is None:
+        raise AuditError("the litellm container is not pinned to a full image tag and digest")
+    process = oci.get("Process")
+    env = process.get("Env") if isinstance(process, dict) else None
+    args = process.get("Args") if isinstance(process, dict) else None
+    if not isinstance(env, list) or not isinstance(args, list):
+        raise AuditError("the litellm container has no pinned environment and argv")
+    prefix = CONFIG_DIGEST_ENV + "="
+    values = [
+        item[len(prefix) :] for item in env if isinstance(item, str) and item.startswith(prefix)
+    ]
+    if len(values) != 1 or HEX64_RE.fullmatch(values[0]) is None:
+        raise AuditError(f"the litellm environment must pin exactly one 64-hex {CONFIG_DIGEST_ENV}")
+    script = args[4] if len(args) > 6 and isinstance(args[4], str) else ""
+    if (
+        args[:4] != ["/app/.venv/bin/python", "-I", "-S", "-c"]
+        or args[5:7] != ["--config", SERVED_CONFIG]
+        or args.count("--config") != 1
+        or any(script.splitlines().count(line) != 1 for line in CONFIG_STARTUP_LINES)
+    ):
+        raise AuditError(
+            "the pinned litellm argv does not check the config digest and serve only that file"
+        )
+    return image, values[0]
+
+
+def _reference_image(reference: dict[str, Any], host_data: str) -> str:
+    """The image_ref the signed reference names for this host_data."""
+
+    images = set()
+    snp_host = reference.get("snp", {}).get("host_data", {})
+    if isinstance(snp_host, dict) and (
+        snp_host.get("sha384_uncompressed_initdata_toml_prefix32") == host_data
+    ):
+        images.add(reference.get("provenance", {}).get("image_ref"))
+    for entry in reference.get("release_measurements") or []:
+        if isinstance(entry, dict) and entry.get("host_data") == host_data:
+            images.add(entry.get("image_ref"))
+    if len(images) != 1:
+        raise AuditError("the signed reference does not name exactly one image for this host_data")
+    image = images.pop()
+    if not isinstance(image, str) or IMAGE_REF_RE.fullmatch(image) is None:
+        raise AuditError("the signed reference image for this host_data is malformed")
+    return image
+
+
+def verify_config_chain(
+    initdata: bytes,
+    config: bytes,
+    *,
+    host_data: str,
+    expected_image: str,
+    served_initdata: str | None,
+) -> dict[str, Any]:
+    """Check HOST_DATA -> initdata.toml -> KUBETEE_CONFIG_SHA256 -> config.yaml."""
+
+    if HEX64_RE.fullmatch(host_data) is None:
+        raise AuditError("host_data must be 64 lowercase hex digits")
+    if len(config) > CONFIG_MAX_BYTES:
+        raise AuditError("config.yaml exceeds its byte limit")
+    initdata_sha384 = hashlib.sha384(initdata).hexdigest()
+    if initdata_sha384[:64] != host_data:
+        raise AuditError("sha384(initdata.toml)[:32] is not the verified report HOST_DATA")
+    role, policy_data = parse_gateway_initdata(initdata)
+    if role != GATEWAY_ROLE:
+        raise AuditError("initdata.toml is not the production gateway's InitData")
+    image, pinned = pinned_gateway(policy_data)
+    if image != expected_image:
+        raise AuditError("the InitData pins another image than the signed reference names")
+    config_sha256 = hashlib.sha256(config).hexdigest()
+    if config_sha256 != pinned:
+        raise AuditError(f"sha256(config.yaml) is not the pinned {CONFIG_DIGEST_ENV}")
+    try:
+        text = config.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise AuditError("config.yaml is not UTF-8") from exc
+    if served_initdata is not None and served_initdata.encode("utf-8") != initdata:
+        raise AuditError("the evidence's vm_config.initdata_toml differs from the published one")
+    return {
+        "host_data": host_data,
+        "image_ref": image,
+        "initdata_sha384": initdata_sha384,
+        "config_sha256": config_sha256,
+        "config_text": text,
+        "served_initdata_compared": served_initdata is not None,
+    }
+
+
+def _yaml_scalar(text: str) -> Any:
+    if text in ("true", "false"):
+        return text == "true"
+    if text == "[]":
+        return []
+    if re.fullmatch(r"-?(?:0|[1-9][0-9]{0,17})", text):
+        return int(text)
+    if _YAML_PLAIN_RE.fullmatch(text) and text not in ("null", "~", "yes", "no", "on", "off"):
+        return text
+    return UNREADABLE
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def read_config_value(text: str, path: tuple[str, ...]) -> Any:
+    """Read one mapping path from Helm-rendered (toYaml) YAML, or None if absent.
+
+    This is not a YAML parser. It reads plain scalars and block lists of plain
+    scalars in the layout the chart renders, and returns UNREADABLE for any
+    other form on the way to the value: comments, tabs, anchors, tags, quoted
+    or flow keys, merge keys, documents markers, or a repeated key.
+    """
+
+    lines = text.split("\n")
+    for line in lines:
+        bare = line.lstrip(" ")
+        if (
+            "\t" in line
+            or bare.startswith("#")
+            or line.startswith(("---", "...", "%"))
+            or re.match(r"(?:- )?<<\s*:", bare)
+        ):
+            return UNREADABLE
+    start, end, indent = 0, len(lines), 0
+    for depth, key in enumerate(path):
+        found = []
+        for number in range(start, end):
+            line = lines[number]
+            if not line.strip():
+                continue
+            if _indent(line) < indent:
+                return UNREADABLE
+            if _indent(line) != indent:
+                continue
+            match = _YAML_KEY_RE.fullmatch(line)
+            if match is None and _YAML_ITEM_RE.fullmatch(line) is None:
+                return UNREADABLE
+            if match is not None and match.group(2) == key:
+                found.append((number, match.group(3)))
+        if not found:
+            return None
+        if len(found) > 1:
+            return UNREADABLE
+        number, inline = found[0]
+        block_end = number + 1
+        while block_end < end:
+            line = lines[block_end]
+            if line.strip() and (
+                _indent(line) < indent
+                or (_indent(line) == indent and _YAML_ITEM_RE.fullmatch(line) is None)
+            ):
+                break
+            block_end += 1
+        body = [line for line in lines[number + 1 : block_end] if line.strip()]
+        if depth < len(path) - 1:
+            if inline is not None or any(_indent(line) == indent for line in body):
+                return UNREADABLE
+            start, end, indent = number + 1, block_end, indent + 2
+            continue
+        if inline is not None:
+            return _yaml_scalar(inline) if not body else UNREADABLE
+        items = []
+        for line in body:
+            item = _YAML_ITEM_RE.fullmatch(line)
+            if item is None or len(item.group(1)) != indent:
+                return UNREADABLE
+            value = _yaml_scalar(item.group(2))
+            if value is UNREADABLE or isinstance(value, (bool, list)):
+                return UNREADABLE
+            items.append(value)
+        return items if items else UNREADABLE
+    return UNREADABLE
+
+
+def _describe(value: Any) -> str:
+    if value is UNREADABLE:
+        return "<not in a form this check reads>"
+    if value is None:
+        return "<absent>"
+    return json.dumps(value)
+
+
+def privacy_report(config_text: str) -> tuple[list[str], int]:
+    """Plain-words lines for each privacy pin, and how many differ from the documented value."""
+
+    lines, differs = [], 0
+    for path, expected, meaning in PRIVACY_PINS:
+        value = read_config_value(config_text, path)
+        name = ".".join(path)
+        if value is not UNREADABLE and value == expected and type(value) is type(expected):
+            lines.append(f"PRIVACY as-documented {name} = {_describe(value)}: {meaning}")
+        else:
+            differs += 1
+            lines.append(
+                f"PRIVACY DIFFERS {name} = {_describe(value)} "
+                f"(documented {json.dumps(expected)}: {meaning})"
+            )
+    callbacks = read_config_value(config_text, CALLBACKS_PATH)
+    lines.append(
+        f"PRIVACY listed {'.'.join(CALLBACKS_PATH)} = {_describe(callbacks)}: "
+        "in-process callbacks the gateway loads; judge each name"
+    )
+    return lines, differs
+
+
+def _fetch_config_documents(fetcher: Any, host_data: str) -> dict[str, bytes]:
+    deadline = Deadline(TIMEOUT_SECONDS)
+    return {
+        name: fetcher.fetch(
+            CONFIG_URL.format(host_data=host_data, name=name),
+            max_bytes=CONFIG_MAX_BYTES,
+            deadline=deadline,
+        )
+        for name in CONFIG_DOCUMENTS
+    }
+
+
+def _local_config_documents(directory: str | Path) -> dict[str, bytes]:
+    return {
+        name: _read_bounded_bytes(Path(directory) / name, CONFIG_MAX_BYTES)
+        for name in CONFIG_DOCUMENTS
+    }
+
+
+def config_audit(
+    *,
+    fetcher: Any = None,
+    documents_directory: str | Path | None = None,
+    **audit_paths: Any,
+) -> dict[str, Any]:
+    """Verify the published config against a covered, bound verifier report.
+
+    The report must first pass everything verdict checks; host_data then comes
+    from the report the verifier's amd-chain line covered, never from the
+    gateway's own vm_config summary.
+    """
+
+    _, _, _, digests = verify_audit_inputs(**audit_paths)
+    evidence, evidence_raw = _document_with_bytes(audit_paths["evidence_path"], "evidence")
+    reference, reference_raw = _document_with_bytes(audit_paths["reference_path"], "reference")
+    if (
+        _digest(evidence_raw) != digests["evidence_sha256"]
+        or _digest(reference_raw) != digests["reference_sha256"]
+    ):
+        raise AuditError("evidence or reference changed after the bound report check")
+    host_data = _report_host_data(evidence)
+    expected_image = _reference_image(reference, host_data)
+    served = evidence.get("evidence", {}).get("vm_config", {}).get("initdata_toml")
+    if served is not None and not isinstance(served, str):
+        raise AuditError("evidence vm_config.initdata_toml must be a string when present")
+    if documents_directory is not None:
+        documents = _local_config_documents(documents_directory)
+    else:
+        documents = _fetch_config_documents(fetcher or HttpFetcher(), host_data)
+    chain = verify_config_chain(
+        documents["initdata.toml"],
+        documents["config.yaml"],
+        host_data=host_data,
+        expected_image=expected_image,
+        served_initdata=served,
+    )
+    lines, differs = privacy_report(chain.pop("config_text"))
+    return {**chain, "privacy_lines": lines, "privacy_differs": differs}
+
+
 def _parse_now(value: str | None) -> datetime:
     if value is None:
         return datetime.now(timezone.utc)
@@ -2148,6 +2589,16 @@ def _argument_parser() -> argparse.ArgumentParser:
         "--reference-version",
         action="store_true",
         help="print only the measurements-document floor",
+    )
+
+    configuration = commands.add_parser(
+        "config", help="check the published gateway config against a covered report"
+    )
+    _add_audit_paths(configuration)
+    configuration.add_argument(
+        "--documents",
+        type=Path,
+        help="read initdata.toml and config.yaml from this directory instead of kubetee.ai",
     )
 
     accept = commands.add_parser("accept", help="record one covered verifier report")
@@ -2232,6 +2683,42 @@ def main(argv: list[str] | None = None) -> int:
                     f"max_registry_version={current['max_registry_version']} "
                     f"max_reference_version={current['max_reference_version']}"
                 )
+        elif arguments.command == "config":
+            try:
+                result = config_audit(
+                    documents_directory=arguments.documents, **_audit_cli_kwargs(arguments)
+                )
+            except AuditError as exc:
+                print(f"error: {NOT_VERIFIED}{exc}", file=sys.stderr)
+                return 2
+            print(
+                f"CONFIG-CHAIN PASS host_data {result['host_data']} = "
+                "sha384(initdata.toml)[:32], read from the verified SNP report"
+            )
+            print(
+                f"CONFIG-CHAIN PASS image {result['image_ref']} pinned by the InitData "
+                "agent policy is the one the signed reference names"
+            )
+            print(
+                f"CONFIG-CHAIN PASS config.yaml sha256 {result['config_sha256']} = "
+                f"{CONFIG_DIGEST_ENV} pinned for the litellm container, whose pinned "
+                "startup refuses any other file"
+            )
+            if result["served_initdata_compared"]:
+                print(
+                    "CONFIG-CHAIN PASS the evidence's vm_config.initdata_toml is the published one"
+                )
+            else:
+                print("CONFIG-CHAIN SKIP the evidence carries no vm_config.initdata_toml")
+            for line in result["privacy_lines"]:
+                print(line)
+            if result["privacy_differs"]:
+                print(
+                    f"CONFIG VERIFIED; {result['privacy_differs']} privacy setting(s) "
+                    "differ from the documented values"
+                )
+                return 3
+            print(f"CONFIG VERIFIED; all {len(PRIVACY_PINS)} privacy settings as documented")
         elif arguments.command == "verdict":
             verify_audit_inputs(**_audit_cli_kwargs(arguments))
             print("RESULT-COVERAGE PASS required runtime verdict checks present; state unchanged")

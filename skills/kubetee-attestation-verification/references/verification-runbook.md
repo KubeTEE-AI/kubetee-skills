@@ -44,6 +44,10 @@ the bundled lock are those of 0.3.0. Commands are run with "your shell tool"
 outside the installed skill directory, and step 7 starts with a command that
 prints whether `appraisal.ear_token` is present.
 
+Version 0.4.0 adds step 9b, `config`: it checks the published gateway
+configuration against the HOST_DATA of the verified report and prints the
+privacy settings read from it. Nothing else changes.
+
 ## 1. Obtain and build the reviewed source pin
 
 There is no installer or prebuilt release in this contract.
@@ -689,6 +693,94 @@ has no minimum for TCB components other than the four above;
 `--kds=false` uses the AMD chain the evidence carries.
 Do not commit live captures, reports, JWKS pins, measurements, identifiers or
 state.
+
+## 9b. Read the verified gateway configuration
+
+Only after verifier exit 0 (Gate 1) and a successful `verdict`, with the same
+inputs (append the same EAR arguments when EAR is present):
+
+```sh
+python3 scripts/attestation_audit.py config \
+  --request "$RUN/request.json" \
+  --evidence "$RUN/evidence.json" \
+  --reference "$RUN/reference.json" \
+  --registry "$RUN/registry.json" \
+  --tls-leaf "$RUN/tls_leaf.der" \
+  --manifest "$RUN/manifest.json" \
+  --report "$RUN/verdict.txt"
+```
+
+`config` first reruns every check `verdict` makes and fetches nothing if one
+fails. It then reads HOST_DATA from `evidence.snp.attestation_report.host_data`
+(32 bytes, covered by the verifier's `amd-chain` report-signature check) and
+GETs, over validated TLS 1.3 without redirects, each capped at 1 MiB and
+sharing one 20-second deadline:
+
+```
+https://kubetee.ai/.well-known/tee-gateway-configs/<host_data>/initdata.toml
+https://kubetee.ai/.well-known/tee-gateway-configs/<host_data>/config.yaml
+```
+
+The chain it checks:
+
+| Step | Requirement |
+|---|---|
+| HOST_DATA | `sha384(initdata.toml)[:32]` equals the report HOST_DATA |
+| InitData | the generated layout (`algorithm = "sha384"`, `version = "0.1.0"`, `[data]` with `role`, `aa.toml`, `cdh.toml`, `policy.rego`); role `litellm`; on Python 3.11+ `tomllib` must parse the same values |
+| Agent policy | one `policy_data` block; exactly one `litellm` container |
+| Image | the container's pinned image is the `image_ref` the signed reference names for this HOST_DATA (its current tuple or one release entry) |
+| Startup | the pinned argv is the startup script that reads `/etc/litellm/config.yaml`, exits unless its SHA-256 equals `KUBETEE_CONFIG_SHA256`, writes it to `/run/kubetee-confidential/config.yaml`, and the gateway's only `--config` is that file |
+| Config | `sha256(config.yaml)` equals the one `KUBETEE_CONFIG_SHA256` value pinned in the container's environment |
+| Served copy | when present, `evidence.vm_config.initdata_toml` equals the published InitData byte for byte |
+
+Output on a verified chain:
+
+```
+CONFIG-CHAIN PASS host_data <hex> = sha384(initdata.toml)[:32], read from the verified SNP report
+CONFIG-CHAIN PASS image <image_ref> pinned by the InitData agent policy is the one the signed reference names
+CONFIG-CHAIN PASS config.yaml sha256 <hex> = KUBETEE_CONFIG_SHA256 pinned for the litellm container, whose pinned startup refuses any other file
+CONFIG-CHAIN PASS the evidence's vm_config.initdata_toml is the published one
+PRIVACY as-documented <setting> = <value>: <meaning>
+...
+PRIVACY listed litellm_settings.callbacks = [...]: in-process callbacks the gateway loads; judge each name
+CONFIG VERIFIED; all 11 privacy settings as documented
+```
+
+The settings it reads, with the documented value:
+
+| Setting | Documented | Meaning |
+|---|---|---|
+| `general_settings.store_prompts_in_spend_logs` | `false` | prompts and responses are not written to the spend logs |
+| `litellm_settings.turn_off_message_logging` | `true` | message content is kept out of logging callbacks |
+| `general_settings.disable_requester_ip_address_logging` | `true` | the caller's IP address is not logged |
+| `litellm_settings.cache` | `false` | responses are not cached |
+| `litellm_settings.log_raw_request_response` | `false` | raw provider requests and responses are not logged |
+| `litellm_settings.json_logs_include_request` | `false` | JSON logs do not include the request |
+| `litellm_settings.set_verbose` | `false` | verbose debug logging is off |
+| `litellm_settings.success_callback` | `[]` | no external logging callback runs on success |
+| `litellm_settings.failure_callback` | `[]` | no external logging callback runs on failure |
+| `general_settings.spend_logs_metadata_fields.exclude` | `[mcp_tool_call_metadata]` | MCP tool-call arguments and results are left out of spend-log metadata |
+| `model_list` | `[]` | no model or provider credential is defined in the file |
+
+Exit codes: 0, chain verified and every setting as documented; 3, chain
+verified and a setting differs, is absent, or is in a form the reader does not
+read (`PRIVACY DIFFERS` names it; tell the user); 2, `CONFIG NOT VERIFIED`:
+the chain failed, a document is missing (for example a release whose
+configuration was never published) or an input is unreadable. Exit 2 is never
+a pass, and no privacy setting is printed with it.
+
+The settings reader reads only plain scalars and block lists of plain names in
+the layout the chart renders. A comment, tab, anchor, tag, quoted or flow key,
+merge key, document marker or repeated key on the way to a setting makes that
+setting unreadable, so it is reported as differing rather than as documented.
+
+`--documents <dir>` reads `initdata.toml` and `config.yaml` from a local
+directory instead of fetching them, for example a copy kept with the capture.
+The check is the same.
+
+Scope: the file is the configuration the gateway starts with. Database-backed
+settings (models, keys, teams and settings stored at run time) are outside it.
+The audit covers the gateway guest in this report, not a model or an answer.
 
 ## 10. Recover a state whose floor is wrong
 
