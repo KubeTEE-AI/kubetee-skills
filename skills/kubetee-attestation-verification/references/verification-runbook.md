@@ -736,9 +736,12 @@ The chain it checks:
 Output on a verified chain:
 
 ```
-CONFIG-CHAIN PASS host_data <hex> = sha384(initdata.toml)[:32], read from the verified SNP report
+CONFIG-DIGEST attested HOST_DATA <64 hex> (from the AMD-signed SNP report the verifier passed)
+CONFIG-DIGEST recomputed sha384(initdata.toml) <96 hex> (first 32 bytes match the attested HOST_DATA)
+CONFIG-DIGEST pinned KUBETEE_CONFIG_SHA256 <64 hex> (from the litellm container's environment in the InitData agent policy)
+CONFIG-DIGEST recomputed sha256(config.yaml) <64 hex> (matches the pinned digest)
 CONFIG-CHAIN PASS image <image_ref> pinned by the InitData agent policy is the one the signed reference names
-CONFIG-CHAIN PASS config.yaml sha256 <hex> = KUBETEE_CONFIG_SHA256 pinned for the litellm container, whose pinned startup refuses any other file
+CONFIG-CHAIN PASS the litellm container's pinned startup refuses a config whose sha256 is not KUBETEE_CONFIG_SHA256 and serves only that file
 CONFIG-CHAIN PASS startup argv sha256 <hex> and agent policy rules sha256 <hex> are ones this version reviewed
 CONFIG-CHAIN PASS the evidence's vm_config.initdata_toml is the published one
 PRIVACY as-documented <setting> = <value>: <meaning>
@@ -762,6 +765,12 @@ The settings it reads, with the documented value:
 | `litellm_settings.failure_callback` | `[]` | no external logging callback runs on failure |
 | `general_settings.spend_logs_metadata_fields.exclude` | `[mcp_tool_call_metadata]` | MCP tool-call arguments and results are left out of spend-log metadata |
 | `model_list` | `[]` | no model or provider credential is defined in the file |
+
+The four `CONFIG-DIGEST` lines are what to show the user: the attested
+HOST_DATA, the InitData digest that matches it, the config digest the InitData
+pins and the one recomputed from the published `config.yaml`. They are printed
+only after every `verdict` check and every link of the chain passed; on any
+failure nothing is printed on standard output, and the error names no digest.
 
 Exit codes: 0, chain verified and every setting as documented; 3, chain
 verified and a setting differs, is absent, or is in a form the reader does not

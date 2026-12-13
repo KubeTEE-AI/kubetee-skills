@@ -276,8 +276,28 @@ def test_cli_prints_the_chain_and_each_privacy_setting_in_plain_words(
     code = main(["config", *cli_inputs(tmp_path / "capture"), "--documents", str(documents)])
     out = capsys.readouterr().out
     assert code == 0
-    assert out.count("CONFIG-CHAIN PASS") == 5
+    assert out.count("CONFIG-CHAIN PASS") == 4
     assert "are ones this version reviewed" in out
+    host_data = host_data_of(initdata)
+    digest = hashlib.sha256(CONFIG).hexdigest()
+    digest_lines = [line for line in out.splitlines() if line.startswith("CONFIG-DIGEST")]
+    assert digest_lines == [
+        (
+            f"CONFIG-DIGEST attested HOST_DATA {host_data} "
+            "(from the AMD-signed SNP report the verifier passed)"
+        ),
+        (
+            f"CONFIG-DIGEST recomputed sha384(initdata.toml) {hashlib.sha384(initdata).hexdigest()} "
+            "(first 32 bytes match the attested HOST_DATA)"
+        ),
+        (
+            f"CONFIG-DIGEST pinned KUBETEE_CONFIG_SHA256 {digest} "
+            "(from the litellm container's environment in the InitData agent policy)"
+        ),
+        f"CONFIG-DIGEST recomputed sha256(config.yaml) {digest} (matches the pinned digest)",
+    ]
+    # The digests come before every privacy line.
+    assert out.index("CONFIG-DIGEST") < out.index("PRIVACY")
     assert "PRIVACY as-documented general_settings.store_prompts_in_spend_logs = false" in out
     assert "prompts and responses are not written to the spend logs" in out
     assert out.count("PRIVACY as-documented") == len(PRIVACY_PINS)
@@ -296,6 +316,8 @@ def cli_failure(tmp_path, capsys, leaf, initdata, config=CONFIG, **capture):  # 
     assert code == 2
     assert "CONFIG VERIFIED" not in captured.out
     assert "PRIVACY" not in captured.out
+    assert "CONFIG-DIGEST" not in captured.out
+    assert captured.out == ""
     assert "CONFIG NOT VERIFIED" in captured.err
     return captured.err
 
@@ -349,6 +371,46 @@ def test_nothing_is_fetched_unless_the_report_covers_the_capture(tmp_path, leaf)
     with pytest.raises(AuditError):
         audit(tmp_path, fetcher)
     assert fetcher.calls == []
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        lambda report: report.replace("VERDICT PASS", "VERDICT FAIL"),
+        lambda report: report.replace(
+            "PASS amd-chain ark->ask->vcek + report-signature",
+            "FAIL amd-chain report-signature",
+        ),
+        lambda report: (
+            "\n".join(line for line in report.splitlines() if "deployment-config" not in line)
+            + "\n"
+        ),
+    ],
+)
+def test_no_digest_or_setting_is_shown_from_an_unverified_report(
+    tmp_path,
+    capsys,
+    leaf,  # noqa: F811
+    damage,
+):
+    initdata = make_initdata()
+    capture = tmp_path / "capture"
+    host_data = write_config_capture(capture, leaf, initdata, report=damage(healthy_report()))
+    documents = tmp_path / "documents"
+    documents.mkdir()
+    (documents / "initdata.toml").write_bytes(initdata)
+    (documents / "config.yaml").write_bytes(CONFIG)
+    code = main(["config", *cli_inputs(capture), "--documents", str(documents)])
+    captured = capsys.readouterr()
+    assert code == 2
+    assert captured.out == ""
+    assert "CONFIG NOT VERIFIED" in captured.err
+    for value in (
+        host_data,
+        hashlib.sha256(CONFIG).hexdigest(),
+        hashlib.sha384(initdata).hexdigest(),
+    ):
+        assert value not in captured.err
 
 
 @pytest.mark.parametrize(

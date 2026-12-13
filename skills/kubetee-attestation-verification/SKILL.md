@@ -179,9 +179,12 @@ one call is gone in the next.
      InitData byte for byte.
 
    Any mismatch, missing document or unreadable input prints
-   `CONFIG NOT VERIFIED` and exits 2; no privacy setting is printed then. On a
-   verified chain it prints each privacy setting it read, its value and what
-   that value means, and exits 0 when every one has the documented value or
+   `CONFIG NOT VERIFIED` and exits 2; nothing else is printed then, no digest
+   and no setting. On a verified chain it first prints the attested HOST_DATA,
+   the recomputed InitData SHA-384 that matches it, the pinned
+   `KUBETEE_CONFIG_SHA256` and the SHA-256 recomputed from the published
+   `config.yaml` (`CONFIG-DIGEST` lines; show these to the user), then each
+   privacy setting it read, its value and what that value means, and exits 0 when every one has the documented value or
    3 when one differs, is absent, or is in a form it does not read. Tell the
    user each setting and value in plain words. `--documents <dir>` reads
    `initdata.toml` and `config.yaml` from a local directory instead of

@@ -2406,6 +2406,7 @@ def verify_config_chain(
         "image_ref": image,
         "initdata_sha384": initdata_sha384,
         "config_sha256": config_sha256,
+        "pinned_config_sha256": pinned,
         "rules_sha256": rules_sha256,
         "startup_sha256": startup_sha256,
         "config_text": text,
@@ -2790,18 +2791,30 @@ def main(argv: list[str] | None = None) -> int:
             except AuditError as exc:
                 print(f"error: {NOT_VERIFIED}{exc}", file=sys.stderr)
                 return 2
+            # Printed only now: every verdict check and every chain link passed.
             print(
-                f"CONFIG-CHAIN PASS host_data {result['host_data']} = "
-                "sha384(initdata.toml)[:32], read from the verified SNP report"
+                f"CONFIG-DIGEST attested HOST_DATA {result['host_data']} "
+                "(from the AMD-signed SNP report the verifier passed)"
+            )
+            print(
+                f"CONFIG-DIGEST recomputed sha384(initdata.toml) {result['initdata_sha384']} "
+                "(first 32 bytes match the attested HOST_DATA)"
+            )
+            print(
+                f"CONFIG-DIGEST pinned {CONFIG_DIGEST_ENV} {result['pinned_config_sha256']} "
+                "(from the litellm container's environment in the InitData agent policy)"
+            )
+            print(
+                f"CONFIG-DIGEST recomputed sha256(config.yaml) {result['config_sha256']} "
+                "(matches the pinned digest)"
             )
             print(
                 f"CONFIG-CHAIN PASS image {result['image_ref']} pinned by the InitData "
                 "agent policy is the one the signed reference names"
             )
             print(
-                f"CONFIG-CHAIN PASS config.yaml sha256 {result['config_sha256']} = "
-                f"{CONFIG_DIGEST_ENV} pinned for the litellm container, whose pinned "
-                "startup refuses any other file"
+                f"CONFIG-CHAIN PASS the litellm container's pinned startup refuses a config "
+                f"whose sha256 is not {CONFIG_DIGEST_ENV} and serves only that file"
             )
             print(
                 f"CONFIG-CHAIN PASS startup argv sha256 {result['startup_sha256']} and agent "
