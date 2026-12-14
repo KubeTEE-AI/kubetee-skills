@@ -50,8 +50,9 @@ pytestmark = pytest.mark.skipif(
     os.name != "posix", reason="secure descriptors/owner modes require POSIX"
 )
 
-IMAGE = "ghcr.io/kubetee-ai/litellm-database:1.0.0-kubetee.1@sha256:" + "ab" * 32
-OTHER_IMAGE = "ghcr.io/kubetee-ai/litellm-database:1.0.0-kubetee.2@sha256:" + "cd" * 32
+IMAGE = "ghcr.io/kubetee-ai/litellm-database:1.0.0-kubetee.30@sha256:" + "ab" * 32
+OTHER_IMAGE = "ghcr.io/kubetee-ai/litellm-database:1.0.0-kubetee.31@sha256:" + "cd" * 32
+OLD_IMAGE = "ghcr.io/kubetee-ai/litellm-database:1.0.0-kubetee.26@sha256:" + "ab" * 32
 CONFIG = b"""general_settings:
   disable_requester_ip_address_logging: true
   master_key: os.environ/PROXY_MASTER_KEY
@@ -644,9 +645,51 @@ HIDING = [
 @pytest.mark.parametrize("text", HIDING)
 def test_forms_the_reader_does_not_understand_are_never_reported_as_documented(text):
     assert read_config_value(text, ("litellm_settings", "cache")) is not False
-    lines, differs = privacy_report(text)
+    lines, differs = privacy_report(text, IMAGE)
     assert any(line.startswith("PRIVACY DIFFERS litellm_settings.cache") for line in lines)
     assert differs == len(PRIVACY_PINS)
+
+
+MCP_EXCLUDED = CONFIG.replace(
+    b"  store_prompts_in_spend_logs: false\n",
+    b"  spend_logs_metadata_fields:\n    exclude:\n    - mcp_tool_call_metadata\n"
+    b"  store_prompts_in_spend_logs: false\n",
+)
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        OLD_IMAGE,
+        "ghcr.io/kubetee-ai/litellm-database:1.0.0@sha256:" + "ab" * 32,
+        "ghcr.io/kubetee-ai/litellm-database:1.0.0-kubetee.x27@sha256:" + "ab" * 32,
+        "ghcr.io/kubetee-ai/litellm-database:1.0.0-kubetee.27-rc@sha256:" + "ab" * 32,
+    ],
+)
+def test_an_image_that_does_not_scrub_mcp_arguments_needs_the_config_exclusion(image):
+    lines, differs = privacy_report(CONFIG.decode(), image)
+    text = "\n".join(lines)
+    assert differs == 1
+    assert "PRIVACY DIFFERS general_settings.spend_logs_metadata_fields.exclude = <absent>" in text
+    assert "not-in-config" not in text
+    lines, differs = privacy_report(MCP_EXCLUDED.decode(), image)
+    assert differs == 0
+    assert len(lines) == len(PRIVACY_PINS) + 2
+    assert "PRIVACY as-documented general_settings.spend_logs_metadata_fields.exclude" in (
+        "\n".join(lines)
+    )
+
+
+@pytest.mark.parametrize("release", [27, 28, 100])
+def test_an_image_that_scrubs_mcp_arguments_is_stated_and_not_counted(release):
+    image = f"ghcr.io/kubetee-ai/litellm-database:1.112.2-kubetee.{release}@sha256:" + "ab" * 32
+    lines, differs = privacy_report(CONFIG.decode(), image)
+    assert differs == 0
+    assert sum(line.startswith("PRIVACY as-documented") for line in lines) == len(PRIVACY_PINS)
+    assert lines[-1].startswith(
+        f"PRIVACY not-in-config MCP tool-call arguments and results: the attested image "
+        f"(overlay release kubetee.{release})"
+    )
 
 
 def test_an_absent_setting_is_reported_as_absent_not_as_documented():
@@ -656,7 +699,7 @@ def test_an_absent_setting_is_reported_as_absent_not_as_documented():
         read_config_value(text, ("general_settings", "spend_logs_metadata_fields", "exclude"))
         is None
     )
-    lines, _ = privacy_report(text)
+    lines, _ = privacy_report(text, IMAGE)
     assert "PRIVACY DIFFERS litellm_settings.cache = <absent>" in "\n".join(lines)
 
 
@@ -772,7 +815,7 @@ def test_a_key_line_inside_a_multiline_node_is_never_reported_as_documented(text
         parsed = "<yaml error>"
     assert parsed is not True
     assert read_config_value(text, path) is UNREADABLE
-    lines, _ = privacy_report(text)
+    lines, _ = privacy_report(text, IMAGE)
     assert any(
         line.startswith("PRIVACY DIFFERS litellm_settings.turn_off_message_logging")
         for line in lines

@@ -2204,13 +2204,26 @@ PRIVACY_PINS: tuple[tuple[tuple[str, ...], Any, str], ...] = (
 )
 # Callbacks are listed by name; the reader judges whether each is acceptable.
 CALLBACKS_PATH = ("litellm_settings", "callbacks")
-# Protections the gateway applies in code, not through this file. They are
-# stated, never counted as read: the config cannot show them.
-NOT_IN_CONFIG = (
-    "MCP tool-call arguments and results are removed from usage rows by the "
-    "gateway image's privacy module (KubeTEE gateway 1.112.2-kubetee.27 and later), "
-    "not by a config setting; this check reads the config only and does not show it",
+# From overlay release kubetee.27 the gateway image's privacy module removes MCP
+# tool-call arguments and results from usage rows, and the config no longer
+# excludes that metadata. For an image before it, or one whose tag does not
+# name its overlay release, the config exclusion is still required.
+MCP_SCRUB_RELEASE = 27
+MCP_EXCLUDE_PIN = (
+    ("general_settings", "spend_logs_metadata_fields", "exclude"),
+    ["mcp_tool_call_metadata"],
+    "MCP tool-call arguments and results are left out of spend-log metadata",
 )
+_OVERLAY_RELEASE_RE = re.compile(r":[0-9][0-9A-Za-z.]*-kubetee\.([0-9]{1,6})@sha256:[0-9a-f]{64}\Z")
+
+
+def overlay_release(image_ref: str) -> int | None:
+    """The kubetee overlay release a gateway image tag names, or None."""
+
+    match = _OVERLAY_RELEASE_RE.search(image_ref)
+    return int(match.group(1)) if match else None
+
+
 _YAML_KEY_RE = re.compile(r"( *)([A-Za-z0-9_]+):(?: (.*))?\Z")
 _YAML_ITEM_RE = re.compile(r"( *)- (.*)\Z")
 _YAML_PLAIN_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./:-]{0,127}\Z")
@@ -2536,11 +2549,18 @@ def _describe(value: Any) -> str:
     return json.dumps(value)
 
 
-def privacy_report(config_text: str) -> tuple[list[str], int]:
-    """Plain-words lines for each privacy pin, and how many differ from the documented value."""
+def privacy_report(config_text: str, image_ref: str) -> tuple[list[str], int]:
+    """Plain-words lines for each privacy pin, and how many differ from the documented value.
 
+    ``image_ref`` is the attested image the signed reference names; it decides
+    whether MCP arguments are scrubbed in code or must be excluded by the config.
+    """
+
+    release = overlay_release(image_ref)
+    scrubs_in_code = release is not None and release >= MCP_SCRUB_RELEASE
+    pins = PRIVACY_PINS if scrubs_in_code else (*PRIVACY_PINS, MCP_EXCLUDE_PIN)
     lines, differs = [], 0
-    for path, expected, meaning in PRIVACY_PINS:
+    for path, expected, meaning in pins:
         value = read_config_value(config_text, path)
         name = ".".join(path)
         if value is not UNREADABLE and value == expected and type(value) is type(expected):
@@ -2556,7 +2576,13 @@ def privacy_report(config_text: str) -> tuple[list[str], int]:
         f"PRIVACY listed {'.'.join(CALLBACKS_PATH)} = {_describe(callbacks)}: "
         "in-process callbacks the gateway loads; judge each name"
     )
-    lines.extend(f"PRIVACY not-in-config {statement}" for statement in NOT_IN_CONFIG)
+    if scrubs_in_code:
+        lines.append(
+            f"PRIVACY not-in-config MCP tool-call arguments and results: the attested image "
+            f"(overlay release kubetee.{release}) removes them from usage rows in its privacy "
+            "module, not through a config setting; this check reads the config only and "
+            "does not show it"
+        )
     return lines, differs
 
 
@@ -2616,7 +2642,7 @@ def config_audit(
         expected_image=expected_image,
         served_initdata=served,
     )
-    lines, differs = privacy_report(chain.pop("config_text"))
+    lines, differs = privacy_report(chain.pop("config_text"), chain["image_ref"])
     return {**chain, "privacy_lines": lines, "privacy_differs": differs}
 
 
@@ -2837,7 +2863,10 @@ def main(argv: list[str] | None = None) -> int:
                     "differ from the documented values"
                 )
                 return 3
-            print(f"CONFIG VERIFIED; all {len(PRIVACY_PINS)} privacy settings as documented")
+            settings = sum(
+                line.startswith("PRIVACY as-documented") for line in result["privacy_lines"]
+            )
+            print(f"CONFIG VERIFIED; all {settings} privacy settings as documented")
         elif arguments.command == "verdict":
             verify_audit_inputs(**_audit_cli_kwargs(arguments))
             print("RESULT-COVERAGE PASS required runtime verdict checks present; state unchanged")

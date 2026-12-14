@@ -747,7 +747,7 @@ CONFIG-CHAIN PASS the evidence's vm_config.initdata_toml is the published one
 PRIVACY as-documented <setting> = <value>: <meaning>
 ...
 PRIVACY listed litellm_settings.callbacks = [...]: in-process callbacks the gateway loads; judge each name
-PRIVACY not-in-config MCP tool-call arguments and results are removed from usage rows by the gateway image's privacy module (...), not by a config setting; this check reads the config only and does not show it
+PRIVACY not-in-config MCP tool-call arguments and results: the attested image (overlay release kubetee.<N>) removes them from usage rows in its privacy module, not through a config setting; this check reads the config only and does not show it
 CONFIG VERIFIED; all 10 privacy settings as documented
 ```
 
@@ -766,12 +766,16 @@ The settings it reads, with the documented value:
 | `litellm_settings.failure_callback` | `[]` | no external logging callback runs on failure |
 | `model_list` | `[]` | no model or provider credential is defined in the file |
 
-Not a config setting: from gateway `1.112.2-kubetee.27` the image's privacy
-module removes MCP tool-call arguments and results from usage rows and keeps
-the tool name, server name, cost and session id. The config used to exclude
-that metadata as a whole (`spend_logs_metadata_fields.exclude`); it no longer
-does. The `PRIVACY not-in-config` line says so; `config` cannot verify code
-behaviour, so it never counts that line as a setting it read.
+MCP tool-call arguments and results: from overlay release `kubetee.27` the
+image's privacy module removes them from usage rows and keeps the tool name,
+server name, cost and session id; the config no longer excludes that metadata
+as a whole. `config` reads the release from the tag of the attested image (the
+one the signed reference names, pinned by digest). For `kubetee.27` and later
+it prints a `PRIVACY not-in-config` line, never counted as a setting it read,
+because a config check cannot verify code. For an earlier release, or a tag
+that names no release, it requires
+`general_settings.spend_logs_metadata_fields.exclude` = `[mcp_tool_call_metadata]`
+as an eleventh setting.
 
 The four `CONFIG-DIGEST` lines are what to show the user: the attested
 HOST_DATA, the InitData digest that matches it, the config digest the InitData
