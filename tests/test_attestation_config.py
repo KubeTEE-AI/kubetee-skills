@@ -55,9 +55,6 @@ OTHER_IMAGE = "ghcr.io/kubetee-ai/litellm-database:1.0.0-kubetee.2@sha256:" + "c
 CONFIG = b"""general_settings:
   disable_requester_ip_address_logging: true
   master_key: os.environ/PROXY_MASTER_KEY
-  spend_logs_metadata_fields:
-    exclude:
-    - mcp_tool_call_metadata
   store_prompts_in_spend_logs: false
 litellm_settings:
   cache: false
@@ -302,6 +299,10 @@ def test_cli_prints_the_chain_and_each_privacy_setting_in_plain_words(
     assert "prompts and responses are not written to the spend logs" in out
     assert out.count("PRIVACY as-documented") == len(PRIVACY_PINS)
     assert "PRIVACY listed litellm_settings.callbacks" in out
+    # The image-side protection is stated as such, after the settings, and never counted.
+    assert out.count("PRIVACY not-in-config ") == 1
+    assert "does not show it" in out
+    assert "spend_logs_metadata_fields" not in out
     assert out.rstrip().endswith(f"all {len(PRIVACY_PINS)} privacy settings as documented")
 
 

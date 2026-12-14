@@ -2197,11 +2197,6 @@ PRIVACY_PINS: tuple[tuple[tuple[str, ...], Any, str], ...] = (
         "no external logging callback runs on failure",
     ),
     (
-        ("general_settings", "spend_logs_metadata_fields", "exclude"),
-        ["mcp_tool_call_metadata"],
-        "MCP tool-call arguments and results are left out of spend-log metadata",
-    ),
-    (
         ("model_list",),
         [],
         "no model or provider credential is defined in the file (models are database rows)",
@@ -2209,6 +2204,13 @@ PRIVACY_PINS: tuple[tuple[tuple[str, ...], Any, str], ...] = (
 )
 # Callbacks are listed by name; the reader judges whether each is acceptable.
 CALLBACKS_PATH = ("litellm_settings", "callbacks")
+# Protections the gateway applies in code, not through this file. They are
+# stated, never counted as read: the config cannot show them.
+NOT_IN_CONFIG = (
+    "MCP tool-call arguments and results are removed from usage rows by the "
+    "gateway image's privacy module (KubeTEE gateway 1.112.2-kubetee.27 and later), "
+    "not by a config setting; this check reads the config only and does not show it",
+)
 _YAML_KEY_RE = re.compile(r"( *)([A-Za-z0-9_]+):(?: (.*))?\Z")
 _YAML_ITEM_RE = re.compile(r"( *)- (.*)\Z")
 _YAML_PLAIN_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./:-]{0,127}\Z")
@@ -2554,6 +2556,7 @@ def privacy_report(config_text: str) -> tuple[list[str], int]:
         f"PRIVACY listed {'.'.join(CALLBACKS_PATH)} = {_describe(callbacks)}: "
         "in-process callbacks the gateway loads; judge each name"
     )
+    lines.extend(f"PRIVACY not-in-config {statement}" for statement in NOT_IN_CONFIG)
     return lines, differs
 
 
