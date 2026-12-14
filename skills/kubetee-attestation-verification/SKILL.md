@@ -158,9 +158,9 @@ one call is gone in the next.
    successful `verdict`, run `config` with the same bound inputs (runbook step
    9b). It reruns every `verdict` check, takes HOST_DATA from the report the
    verifier's `amd-chain` check covered (never from the gateway's own
-   `vm_config` summary), and fetches the InitData and `config.yaml` that
+   `vm_config` summary), and fetches the InitData and config.yaml that
    kubetee.ai publishes for that HOST_DATA. It then requires all of:
-   - SHA-384 of `initdata.toml`, first 32 bytes, equals the report HOST_DATA;
+   - SHA-384 of initdata.toml, first 32 bytes, equals the report HOST_DATA;
    - the InitData is the production gateway's, in the generated layout, and
      its agent policy pins exactly one `litellm` container whose image is the
      one the signed reference names for this HOST_DATA;
@@ -174,7 +174,7 @@ one call is gone in the next.
      installed. The rules must also deny container creation, exec, file
      copies and stdin writes by default, and the policy's per-pod variable
      patterns must be anchored to their own names;
-   - SHA-256 of `config.yaml` equals the pinned `KUBETEE_CONFIG_SHA256`;
+   - SHA-256 of config.yaml equals the pinned `KUBETEE_CONFIG_SHA256`;
    - when the evidence carries `vm_config.initdata_toml`, it is the published
      InitData byte for byte.
 
@@ -183,11 +183,11 @@ one call is gone in the next.
    and no setting. On a verified chain it first prints the attested HOST_DATA,
    the recomputed InitData SHA-384 that matches it, the pinned
    `KUBETEE_CONFIG_SHA256` and the SHA-256 recomputed from the published
-   `config.yaml` (`CONFIG-DIGEST` lines; show these to the user), then each
+   config.yaml (`CONFIG-DIGEST` lines; show these to the user), then each
    privacy setting it read, its value and what that value means, and exits 0 when every one has the documented value or
    3 when one differs, is absent, or is in a form it does not read. Tell the
    user each setting and value in plain words. `--documents <dir>` reads
-   `initdata.toml` and `config.yaml` from a local directory instead of
+   initdata.toml and config.yaml from a local directory instead of
    fetching them.
 
 `RESULT-COVERAGE PASS` and `ACCEPT` require all fifteen audit checks
@@ -285,7 +285,7 @@ context fails.
 
 `CONFIG VERIFIED` shows that the gateway guest in this report was launched
 with that InitData, and that its pinned startup accepts only that
-`config.yaml`. The file is the configuration the gateway starts with. Settings
+config.yaml. The file is the configuration the gateway starts with. Settings
 an operator stores in the gateway database at run time (models, keys, teams
 and other database-backed settings) are not in it and are not covered. The
 settings reader is deliberately narrow, not a YAML parser: a value in a form it
