@@ -44,6 +44,10 @@ the bundled lock are those of 0.3.0. Commands are run with "your shell tool"
 outside the installed skill directory, and step 7 starts with a command that
 prints whether `appraisal.ear_token` is present.
 
+Version 0.4.0 adds step 9b, `config`: it checks the published gateway
+configuration against the HOST_DATA of the verified report and prints the
+privacy settings read from it. Nothing else changes.
+
 ## 1. Obtain and build the reviewed source pin
 
 There is no installer or prebuilt release in this contract.
@@ -689,6 +693,128 @@ has no minimum for TCB components other than the four above;
 `--kds=false` uses the AMD chain the evidence carries.
 Do not commit live captures, reports, JWKS pins, measurements, identifiers or
 state.
+
+## 9b. Read the verified gateway configuration
+
+Only after verifier exit 0 (Gate 1) and a successful `verdict`, with the same
+inputs (append the same EAR arguments when EAR is present):
+
+```sh
+python3 scripts/attestation_audit.py config \
+  --request "$RUN/request.json" \
+  --evidence "$RUN/evidence.json" \
+  --reference "$RUN/reference.json" \
+  --registry "$RUN/registry.json" \
+  --tls-leaf "$RUN/tls_leaf.der" \
+  --manifest "$RUN/manifest.json" \
+  --report "$RUN/verdict.txt"
+```
+
+`config` first reruns every check `verdict` makes and fetches nothing if one
+fails. It then reads HOST_DATA from `evidence.snp.attestation_report.host_data`
+(32 bytes, covered by the verifier's `amd-chain` report-signature check) and
+GETs, over validated TLS 1.3 without redirects, each capped at 1 MiB and
+sharing one 20-second deadline:
+
+```
+https://kubetee.ai/.well-known/tee-gateway-configs/<host_data>/initdata.toml
+https://kubetee.ai/.well-known/tee-gateway-configs/<host_data>/config.yaml
+```
+
+The chain it checks:
+
+| Step | Requirement |
+|---|---|
+| HOST_DATA | `sha384(initdata.toml)[:32]` equals the report HOST_DATA |
+| InitData | the generated layout (`algorithm = "sha384"`, `version = "0.1.0"`, `[data]` with `role`, `aa.toml`, `cdh.toml`, `policy.rego`); role `litellm`; on Python 3.11+ `tomllib` must parse the same values |
+| Agent policy | one `policy_data` block; exactly one `litellm` container; the rules (the text before `policy_data`) have a SHA-256 this version reviewed, and deny `CreateContainerRequest`, `ExecProcessRequest`, `CopyFileRequest` and `WriteStreamRequest` by default, with no `AllowRequestsFailingPolicy` or `SetPolicyRequest` default of `true`; `hostname_regex`, `pod_name_regex` and `initdata_env_regex` are anchored to their own variable names |
+| Image | the container's pinned image is the `image_ref` the signed reference names for this HOST_DATA (its current tuple or one release entry) |
+| Startup | the pinned argv is `python -I -S -c <script> --config /run/kubetee-confidential/config.yaml …` with no later `--config` or `-c` argument; the whole argv has a SHA-256 this version reviewed (over its compact JSON array, `json.dumps(args, separators=(",", ":"))`), and the script and contains the lines that read `/etc/litellm/config.yaml`, exit unless its SHA-256 equals `KUBETEE_CONFIG_SHA256`, and write it to `/run/kubetee-confidential/config.yaml` |
+| Config | `sha256(config.yaml)` equals the one `KUBETEE_CONFIG_SHA256` value pinned in the container's environment |
+| Served copy | when present, `evidence.vm_config.initdata_toml` equals the published InitData byte for byte |
+
+Output on a verified chain:
+
+```
+CONFIG-DIGEST attested HOST_DATA <64 hex> (from the AMD-signed SNP report the verifier passed)
+CONFIG-DIGEST recomputed sha384(initdata.toml) <96 hex> (first 32 bytes match the attested HOST_DATA)
+CONFIG-DIGEST pinned KUBETEE_CONFIG_SHA256 <64 hex> (from the litellm container's environment in the InitData agent policy)
+CONFIG-DIGEST recomputed sha256(config.yaml) <64 hex> (matches the pinned digest)
+CONFIG-CHAIN PASS image <image_ref> pinned by the InitData agent policy is the one the signed reference names
+CONFIG-CHAIN PASS the litellm container's pinned startup refuses a config whose sha256 is not KUBETEE_CONFIG_SHA256 and serves only that file
+CONFIG-CHAIN PASS startup argv sha256 <hex> and agent policy rules sha256 <hex> are ones this version reviewed
+CONFIG-CHAIN PASS the evidence's vm_config.initdata_toml is the published one
+PRIVACY as-documented <setting> = <value>: <meaning>
+...
+PRIVACY listed litellm_settings.callbacks = [...]: in-process callbacks the gateway loads; judge each name
+PRIVACY not-in-config MCP tool-call arguments and results: the attested image (overlay release kubetee.<N>) removes them from usage rows in its privacy module, not through a config setting; this check reads the config only and does not show it
+CONFIG VERIFIED; all 10 privacy settings as documented
+```
+
+The settings it reads, with the documented value:
+
+| Setting | Documented | Meaning |
+|---|---|---|
+| `general_settings.store_prompts_in_spend_logs` | `false` | prompts and responses are not written to the spend logs |
+| `litellm_settings.turn_off_message_logging` | `true` | message content is kept out of logging callbacks |
+| `general_settings.disable_requester_ip_address_logging` | `true` | the caller's IP address is not logged |
+| `litellm_settings.cache` | `false` | responses are not cached |
+| `litellm_settings.log_raw_request_response` | `false` | raw provider requests and responses are not logged |
+| `litellm_settings.json_logs_include_request` | `false` | JSON logs do not include the request |
+| `litellm_settings.set_verbose` | `false` | verbose debug logging is off |
+| `litellm_settings.success_callback` | `[]` | no external logging callback runs on success |
+| `litellm_settings.failure_callback` | `[]` | no external logging callback runs on failure |
+| `model_list` | `[]` | no model or provider credential is defined in the file |
+
+MCP tool-call arguments and results: from overlay release `kubetee.27` the
+image's privacy module removes them from usage rows and keeps the tool name,
+server name, cost and session id; the config no longer excludes that metadata
+as a whole. `config` reads the release from the tag of the attested image (the
+one the signed reference names, pinned by digest). For `kubetee.27` and later
+it prints a `PRIVACY not-in-config` line, never counted as a setting it read,
+because a config check cannot verify code. For an earlier release, or a tag
+that names no release, it requires
+`general_settings.spend_logs_metadata_fields.exclude` = `[mcp_tool_call_metadata]`
+as an eleventh setting.
+
+The four `CONFIG-DIGEST` lines are what to show the user: the attested
+HOST_DATA, the InitData digest that matches it, the config digest the InitData
+pins and the one recomputed from the published `config.yaml`. They are printed
+only after every `verdict` check and every link of the chain passed; on any
+failure nothing is printed on standard output, and the error names no digest.
+
+Exit codes: 0, chain verified and every setting as documented; 3, chain
+verified and a setting differs, is absent, or is in a form the reader does not
+read (`PRIVACY DIFFERS` names it; tell the user); 2, `CONFIG NOT VERIFIED`:
+the chain failed, a document is missing (for example a release whose
+configuration was never published) or an input is unreadable. Exit 2 is never
+a pass, and no privacy setting is printed with it.
+
+Why reviewed digests: whether the pinned `KUBETEE_CONFIG_SHA256` is enforced
+depends on what the startup argv and the policy rules do, which no
+structural check can prove. Each skill version lists the digests it reviewed.
+A gateway release that changes the argv or the rules is reported as
+`CONFIG NOT VERIFIED` until a skill version that reviewed it is installed
+(a change to any argument after the script counts too: the gateway CLI also
+reads `-c` as `--config`);
+read the script and rules in the published `initdata.toml` if you want to
+judge them yourself.
+
+The settings reader reads only plain scalars and block lists of plain names in
+the layout the chart renders. A comment, tab, anchor, tag, quoted or flow key,
+merge key, document marker or repeated key on the way to a setting makes that
+setting unreadable, so it is reported as differing rather than as documented.
+A quoted, flow or block node, an anchor, alias or tag, or a CR, NEL,
+U+2028/U+2029 or BOM anywhere in the file makes every setting unreadable,
+because such a node can carry text that looks like a key line.
+
+`--documents <dir>` reads `initdata.toml` and `config.yaml` from a local
+directory instead of fetching them, for example a copy kept with the capture.
+The check is the same.
+
+Scope: the file is the configuration the gateway starts with. Database-backed
+settings (models, keys, teams and settings stored at run time) are outside it.
+The audit covers the gateway guest in this report, not a model or an answer.
 
 ## 10. Recover a state whose floor is wrong
 

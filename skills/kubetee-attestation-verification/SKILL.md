@@ -4,13 +4,13 @@ description: Audit public KubeTEE AMD SEV-SNP v2 attestation evidence.
 license: MIT
 metadata:
   author: KubeTEE-AI
-  version: "0.3.1"
+  version: "0.4.0"
 compatibility: Python 3.10+ on POSIX with TLS 1.3; Rust 1.88+; source-built verifier
 allowed-tools: Read, Glob, Grep
 permissions:
   - "file_read: caller-selected public evidence, verifier output, and audit state"
   - "file_write: caller-selected new capture files and accepted-state updates"
-  - "network: public KubeTEE evidence, signed references and validated TLS"
+  - "network: public KubeTEE evidence, signed references, the published gateway configuration and validated TLS"
 ---
 
 # KubeTEE attestation verification
@@ -32,6 +32,8 @@ verify an individual model, which model answered a request, or any answer.
   verifier output to the exact captured inputs.
 - Preserve exact public capture bytes and hashes outside source control, then
   record only successful results in a persistent accepted-audit state.
+- Read the gateway's privacy settings from the configuration file it started
+  with, after checking that file's digest against the verified hardware report.
 
 Do not use for Intel TDX, NVIDIA GPU attestation, model authenticity, response
 authenticity, live service benchmarking, or gateway administration.
@@ -152,6 +154,42 @@ one call is gone in the next.
    accepted entry count and the two floors, never source evidence or a machine
    identity.
 
+7. **Read the verified gateway configuration.** After verifier exit 0 and a
+   successful `verdict`, run `config` with the same bound inputs (runbook step
+   9b). It reruns every `verdict` check, takes HOST_DATA from the report the
+   verifier's `amd-chain` check covered (never from the gateway's own
+   `vm_config` summary), and fetches the InitData and config.yaml that
+   kubetee.ai publishes for that HOST_DATA. It then requires all of:
+   - SHA-384 of initdata.toml, first 32 bytes, equals the report HOST_DATA;
+   - the InitData is the production gateway's, in the generated layout, and
+     its agent policy pins exactly one `litellm` container whose image is the
+     one the signed reference names for this HOST_DATA;
+   - that container's pinned startup reads the mounted config, exits unless
+     its SHA-256 equals the pinned `KUBETEE_CONFIG_SHA256`, and starts the
+     gateway on that copy only. Because no structural check can prove what
+     code does, the whole startup argv (interpreter, script and every
+     argument) and the agent policy rules must be ones this version
+     reviewed, by SHA-256: a release that changes either is
+     `CONFIG NOT VERIFIED` until a skill version that reviewed it is
+     installed. The rules must also deny container creation, exec, file
+     copies and stdin writes by default, and the policy's per-pod variable
+     patterns must be anchored to their own names;
+   - SHA-256 of config.yaml equals the pinned `KUBETEE_CONFIG_SHA256`;
+   - when the evidence carries `vm_config.initdata_toml`, it is the published
+     InitData byte for byte.
+
+   Any mismatch, missing document or unreadable input prints
+   `CONFIG NOT VERIFIED` and exits 2; nothing else is printed then, no digest
+   and no setting. On a verified chain it first prints the attested HOST_DATA,
+   the recomputed InitData SHA-384 that matches it, the pinned
+   `KUBETEE_CONFIG_SHA256` and the SHA-256 recomputed from the published
+   config.yaml (`CONFIG-DIGEST` lines; show these to the user), then each
+   privacy setting it read, its value and what that value means, and exits 0 when every one has the documented value or
+   3 when one differs, is absent, or is in a form it does not read. Tell the
+   user each setting and value in plain words. `--documents <dir>` reads
+   initdata.toml and config.yaml from a local directory instead of
+   fetching them.
+
 `RESULT-COVERAGE PASS` and `ACCEPT` require all fifteen audit checks
 (runbook step 8), one overall `VERDICT PASS`, no FAIL or unexpected/duplicate
 status, an exact allowlisted SNP CHIP_ID PASS, the exact `tls-key-custody`,
@@ -204,6 +242,9 @@ floor, and entries that `accept` adds record `tls_leaf_sha256` and
 `reference_version`. `init-state` no longer reads a registry. A 0.2.0 state is
 rejected; carry it forward as procedure step 3 says.
 
+Version 0.4.0 adds `config` (procedure step 7). The verifier pin, the lock,
+the capture and the state schema are unchanged.
+
 ## What a complete PASS does and does not prove
 
 At the pinned source's documented scope, PASS covers the AMD certificate chain
@@ -241,6 +282,19 @@ its current tuple.
 `request-binding` requires the v2 statement context to be exactly
 `llm.kubetee.ai/tls-possession/<keyset_digest>`; evidence bound to any other
 context fails.
+
+`CONFIG VERIFIED` shows that the gateway guest in this report was launched
+with that InitData, and that its pinned startup accepts only that
+config.yaml. The file is the configuration the gateway starts with. Settings
+an operator stores in the gateway database at run time (models, keys, teams
+and other database-backed settings) are not in it and are not covered. The
+settings reader is deliberately narrow, not a YAML parser: a value in a form it
+does not read is reported as differing, never as documented. A quoted, flow or
+block node, an anchor, alias or tag, or a CR, NEL, U+2028/2029 or BOM anywhere
+in the file makes every setting unreadable, because such a node can carry what
+looks like a key line. The published
+documents are fetched over validated HTTPS; their integrity comes from the
+digests checked against the report, not from the transport.
 
 It does not attest TDX controls, TDX/GPU/PCK/PIID identity, backend execution,
 model weights, a particular prompt/completion, or future connections. At this

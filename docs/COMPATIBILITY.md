@@ -17,7 +17,8 @@ This file distinguishes source compatibility from an actually published client a
 | `kubetee-request-troubleshooting` | 0.2.0 | LiteLLM chat completion and streaming diagnostics | In development | Pending exact-digest approval | Not performed |
 | `kubetee-attestation-verification` | 0.2.0 | `kubetee.attestation.v2` and the independent KubeTEE verifier | Released | On the production Skills Hub since 2026-11-30 | Not performed |
 | `kubetee-attestation-verification` | 0.3.0 | `kubetee.attestation.v2` and the independent KubeTEE verifier | Released | On the production Skills Hub | Not performed |
-| `kubetee-attestation-verification` | 0.3.1 | `kubetee.attestation.v2` and the independent KubeTEE verifier | In development | Pending exact-digest approval | Not performed |
+| `kubetee-attestation-verification` | 0.3.1 | `kubetee.attestation.v2` and the independent KubeTEE verifier | Released | On the production Skills Hub (catalog sha256 `6a654f758eb7a450ef59e1e245c4c66a04807ba4eadfa65565fa6ccc8a3a8b80`, source `1b7ea4f`) | Not performed |
+| `kubetee-attestation-verification` | 0.4.0 | `kubetee.attestation.v2`, the independent KubeTEE verifier and the published gateway configuration | In development | Pending exact-digest approval | Not performed |
 | `kubetee-video-generation` | 0.1.0 | OpenAI-style videos API (create, poll, download) | Released | On the production Skills Hub since 2026-12-11 | Not performed |
 | `kubetee-video-generation` | 0.1.1 | OpenAI-style videos API (create, poll, download) | Superseded by 0.1.2 | Not published; to be withdrawn | Not performed |
 | `kubetee-video-generation` | 0.1.2 | OpenAI-style videos API (create, poll, download) | In development | Pending exact-digest approval | Not performed |
@@ -84,6 +85,13 @@ listed prerequisite, the verifier is cloned and built in a work directory
 outside the installed skill, the runbook gives the command that prints whether
 `appraisal.ear_token` is present, and the document states that the audit
 covers the gateway and not an individual model.
+
+Attestation 0.4.0 adds `config`: after a verified report, it checks the gateway
+configuration published on kubetee.ai against the report's HOST_DATA through
+the InitData agent policy, prints the attested HOST_DATA and the config
+digests it recomputed, then the privacy settings read from that config. It
+fails closed: a missing document or any mismatch is `CONFIG NOT VERIFIED`. The
+verifier pin, the lock, the capture and the state schema are unchanged.
 
 Generation and decision packages 0.1.2 (0.1.1 was not published):
 
