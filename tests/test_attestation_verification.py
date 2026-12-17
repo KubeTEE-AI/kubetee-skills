@@ -4363,6 +4363,7 @@ def test_a_crl_window_holds_at_its_first_instant():
     audit._check_amd_revocation(report, NOW)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
 def test_verdict_and_accept_inputs_reject_a_stale_crl_line(tmp_path, leaf):
     write_audit_inputs(tmp_path, leaf)
     audit.verify_audit_inputs(**accept_paths(tmp_path), now=NOW)
