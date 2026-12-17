@@ -1,21 +1,15 @@
 {
-  "schema": "kubetee.verifier-build-provenance/1",
+  "schema": "kubetee.verifier-build-provenance/2",
   "upstream_url": "https://github.com/KubeTEE-AI/kubetee-attestation-verifier",
-  "upstream_commit": "9f286f141c34b9c8792a64f95e591b217fa8196d",
-  "upstream_cargo_lock_present": false,
+  "upstream_commit": "b4ee8308cf4be3236f19be3dbb7636ace6f7e287",
   "upstream_license": "Apache-2.0",
   "upstream_license_path": "LICENSE",
-  "upstream_cargo_toml_sha256": "1fd781913b0c23a8d58803006d6c79e1094babe5692608b0ee3e1def49b1130e",
-  "bundled_lock": {
-    "filename": "verifier-Cargo.lock",
-    "sha256": "9badc5ce0d907e8cf5615fef2bc5a22081a4a432af820ad255ff14f778cdc3d8",
-    "generation_command": "cargo generate-lockfile",
-    "cargo_version": "1.97.1",
-    "generated_at_upstream_commit": "6284a62d4d6d16979b29d5c33e692698090f4fef"
-  },
+  "upstream_cargo_toml_sha256": "791c9c4cf07f52fa36a10f61fc227152fcda25980b12230c78384d13cd45388a",
+  "upstream_cargo_lock_present": true,
+  "upstream_cargo_lock_sha256": "8e2de357c33e41a1e0d9821aaa5e965fb77514d7185b7f778fef610458e09551",
   "build": {
     "command": "cargo build --release --locked",
-    "requires_bundled_lock_because_upstream_lock_absent": true,
+    "lock": "Cargo.lock of the pinned commit, checked by SHA-256 before the build",
     "features": [
       "crypto_nossl",
       "rust_crypto"

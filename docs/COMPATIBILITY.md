@@ -19,6 +19,7 @@ This file distinguishes source compatibility from an actually published client a
 | `kubetee-attestation-verification` | 0.3.0 | `kubetee.attestation.v2` and the independent KubeTEE verifier | Released | On the production Skills Hub | Not performed |
 | `kubetee-attestation-verification` | 0.3.1 | `kubetee.attestation.v2` and the independent KubeTEE verifier | Released | On the production Skills Hub (catalog sha256 `6a654f758eb7a450ef59e1e245c4c66a04807ba4eadfa65565fa6ccc8a3a8b80`, source `1b7ea4f`) | Not performed |
 | `kubetee-attestation-verification` | 0.4.0 | `kubetee.attestation.v2`, the independent KubeTEE verifier and the published gateway configuration | In development | Pending exact-digest approval | Not performed |
+| `kubetee-attestation-verification` | 0.5.0 | `kubetee.attestation.v2`, the independent KubeTEE verifier at `b4ee830` (AMD revocation list) and the published gateway configuration | In development | Pending exact-digest approval | Not performed |
 | `kubetee-video-generation` | 0.1.0 | OpenAI-style videos API (create, poll, download) | Released | On the production Skills Hub since 2026-12-11 | Not performed |
 | `kubetee-video-generation` | 0.1.1 | OpenAI-style videos API (create, poll, download) | Superseded by 0.1.2 | Not published; to be withdrawn | Not performed |
 | `kubetee-video-generation` | 0.1.2 | OpenAI-style videos API (create, poll, download) | In development | Pending exact-digest approval | Not performed |
@@ -92,6 +93,20 @@ the InitData agent policy, prints the attested HOST_DATA and the config
 digests it recomputed, then the privacy settings read from that config. It
 fails closed: a missing document or any mismatch is `CONFIG NOT VERIFIED`. The
 verifier pin, the lock, the capture and the state schema are unchanged.
+
+Attestation 0.5.0 moves the verifier pin to `b4ee830`. The verifier now checks
+AMD's certificate revocation list for the root and intermediate keys and
+prints which AMD key signed the report, so the helper requires seventeen
+checks: `amd-signing-key` and `amd-revocation` are new, and the `amd-chain`
+line names the processor product. The verifier fetches the list from
+`kdsintf.amd.com`, which makes its step the package's one request to a host
+outside KubeTEE; `--amd-crl` takes a file for a run with no network. The
+helper requires the list's validity window to contain the time it runs. Only
+VCEK-signed reports are accepted. The pinned commit has its own `Cargo.lock`,
+so the package ships none and the runbook checks the lock's SHA-256 in the
+clone. The capture and the state schema are unchanged. 0.4.0 was not
+published; if it is not released separately, 0.5.0 is the next release after
+0.3.1.
 
 Generation and decision packages 0.1.2 (0.1.1 was not published):
 

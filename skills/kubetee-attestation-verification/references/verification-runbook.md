@@ -48,25 +48,28 @@ Version 0.4.0 adds step 9b, `config`: it checks the published gateway
 configuration against the HOST_DATA of the verified report and prints the
 privacy settings read from it. Nothing else changes.
 
+Version 0.5.0 pins verifier `b4ee830` and requires seventeen checks. The two
+new ones are `amd-signing-key` and `amd-revocation`: the verifier fetches
+AMD's certificate revocation list in step 7, so that step is no longer
+offline unless you pass `--amd-crl`. The pinned commit carries its own
+`Cargo.lock`, so the package no longer ships one: step 1 checks the SHA-256 of
+the lock in the clone. The capture and the state schema are unchanged, and a
+capture made with 0.3.0 or later is still accepted.
+
 ## 1. Obtain and build the reviewed source pin
 
 There is no installer or prebuilt release in this contract.
-The pinned upstream omits its dependency lockfile at commit
-`9f286f141c34b9c8792a64f95e591b217fa8196d`, so an untouched fresh clone cannot
-use `--locked` by itself. This package supplies the exact dependency lock as
-`references/verifier-Cargo.lock`.
-
-The outer source commit and bundled dependency lock are distinct: the commit
-selects the verifier source and manifests, while the lock fixes resolved crate
-versions and checksums for those manifests. Verify the source HEAD first, then
-copy this package's lock into that source root and independently verify the
-copied bytes before building.
+The pinned commit carries its own `Cargo.lock`
+(commit `b4ee8308cf4be3236f19be3dbb7636ace6f7e287`), so the commit fixes both
+the verifier source and the resolved crate versions and checksums. Nothing is
+copied into the source tree. As a second check that does not depend on Git,
+verify the SHA-256 of that lock before building.
 
 `WORK` must name an existing directory that you chose outside the installed
 skill directory, for example `/caller/chosen/kubetee-verifier-work`. Never clone
 into the skill directory: the next update of the skill would delete the source
 and the built verifier. Use a fresh clone at an absent `$WORK/verifier-src`
-path; stop rather than reusing a tree or overwriting an existing lockfile.
+path; stop rather than reusing a tree.
 The commands below still run from the skill directory, which is where
 `references/` and `scripts/` are.
 
@@ -75,23 +78,19 @@ git clone https://github.com/KubeTEE-AI/kubetee-attestation-verifier.git "$WORK/
 ```
 
 ```sh
-git -C "$WORK/verifier-src" checkout --detach 9f286f141c34b9c8792a64f95e591b217fa8196d
+git -C "$WORK/verifier-src" checkout --detach b4ee8308cf4be3236f19be3dbb7636ace6f7e287
 ```
 
 ```sh
-test "$(git -C "$WORK/verifier-src" rev-parse HEAD)" = "9f286f141c34b9c8792a64f95e591b217fa8196d"
+test "$(git -C "$WORK/verifier-src" rev-parse HEAD)" = "b4ee8308cf4be3236f19be3dbb7636ace6f7e287"
 ```
 
 ```sh
-test ! -e "$WORK/verifier-src/Cargo.lock"
+test -f "$WORK/verifier-src/Cargo.lock"
 ```
 
 ```sh
-cp -n references/verifier-Cargo.lock "$WORK/verifier-src/Cargo.lock"
-```
-
-```sh
-python3 -c 'import hashlib,pathlib,sys; actual=hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest(); print(actual); sys.exit(actual != "9badc5ce0d907e8cf5615fef2bc5a22081a4a432af820ad255ff14f778cdc3d8")' "$WORK/verifier-src/Cargo.lock"
+python3 -c 'import hashlib,pathlib,sys; actual=hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest(); print(actual); sys.exit(actual != "8e2de357c33e41a1e0d9821aaa5e965fb77514d7185b7f778fef610458e09551")' "$WORK/verifier-src/Cargo.lock"
 ```
 
 ```sh
@@ -120,12 +119,9 @@ cargo build --release --locked
 Otherwise run `cd "$WORK/verifier-src" && cargo build --release --locked` as one
 call, with the literal path.
 
-Require the HEAD check and no-existing-lock check to exit 0, and require the
-`cp -n` no-clobber copy to exit 0. The advance absence check is required even
-though `cp -n` never silently overwrites: implementations can skip an existing
-destination without a failing status. Require the Python SHA-256 command to
-print exactly
-`9badc5ce0d907e8cf5615fef2bc5a22081a4a432af820ad255ff14f778cdc3d8`
+Require the HEAD check and the lock-present check to exit 0. Require the
+Python SHA-256 command to print exactly
+`8e2de357c33e41a1e0d9821aaa5e965fb77514d7185b7f778fef610458e09551`
 and exit 0; Python 3 is already a prerequisite, so no platform-specific checksum
 CLI is assumed. Never build if either identity check fails.
 
@@ -134,10 +130,8 @@ compiler, CMake, crates.io dependency access, and build exit code 0. The
 `reqwest`/`rustls` dependency path includes native `aws-lc-sys`; this is not a
 full pure-Rust build. The `sev` feature `crypto_nossl` and `jsonwebtoken`
 feature `rust_crypto` mean the build does not require an OpenSSL development
-package. Cargo 1.97.1 generated the bundled lock with `cargo generate-lockfile`
-from upstream manifests that are byte-identical at the pinned commit, and a
-release build of the pinned commit with the exact lock (`--locked`) was
-observed on rustc/cargo 1.97.1; `references/verifier-build-provenance.json` records that
+package. A release build of a fresh clone of the pinned commit with its own
+lock (`--locked`) was observed on rustc/cargo 1.97.1; `references/verifier-build-provenance.json` records that
 build provenance, not a portable binary hash or a live attestation result.
 
 Omitting `--signing-key` later uses the source's built-in reference-signing-key
@@ -386,7 +380,21 @@ the winner.
 The read-only state summary contains counts and floor values only, not source
 evidence bodies, nonces, CHIP_ID values or model/service claims.
 
-## 7. Verify offline and require actual verifier exit 0
+## 7. Run the verifier and require actual exit 0
+
+**One network request.** With the pinned verifier this step is not offline.
+The verifier fetches AMD's certificate revocation list for the processor
+product of the report from `https://kdsintf.amd.com/vcek/v1/<product>/crl`
+(AMD's key distribution service, over TLS 1.2, the newest version that host
+offers). The request names the product (for example `Genoa`) and nothing from
+the capture. The verifier accepts the list only if it is signed by the AMD
+root key built into the verifier and is current, and fails if it lists the
+root or the intermediate key of the report's chain. A list that cannot be
+fetched is a FAIL, never a skipped check.
+
+To run this step with no network, obtain that list beforehand and add
+`--amd-crl /caller/fetched/product.crl` to the command below. The verifier
+checks the file the same way, so a wrong or stale file fails.
 
 First find out whether the evidence carries an EAR token, because that selects
 the command. This prints `ear_token present` or `ear_token absent`, by the same
@@ -398,7 +406,10 @@ python3 -c 'import json,sys; a=json.load(open(sys.argv[1],encoding="utf-8")).get
 
 Run the following as its own shell tool call. Shell `noclobber` protects the new
 report destination. The verifier reads the evidence's own AMD certificate
-chain and the exact reference/registry/leaf files.
+chain (`--kds=false`: no certificate is fetched) and the exact
+reference/registry/leaf files. Never add `--accept-signing-key`: without it
+the verifier accepts a VCEK-signed report only, which is what the helper
+requires.
 
 ```sh
 set -o noclobber; "$WORK/verifier-src/target/release/kubetee-attestation-verifier" verify \
@@ -523,11 +534,13 @@ manifest is local bookkeeping, not authentication: it ties the files of one
 capture together.
 
 The helper reruns the guard and requires one overall `VERDICT PASS`, no FAIL,
-all fifteen checks below, exactly one evidence-matched EAR outcome, and one
+all seventeen checks below, exactly one evidence-matched EAR outcome, and one
 guarded SNP-only registry SKIP:
 
 - `protocol-label`
 - `amd-chain`
+- `amd-signing-key`
+- `amd-revocation`
 - `request-binding`
 - `deployment-config`
 - `reference-signature`
@@ -546,7 +559,8 @@ These lines must have the pinned verifier's exact shape, and the values they
 name must be the captured documents' own:
 
 ```text
-PASS amd-chain ark->ask->vcek + report-signature
+PASS amd-chain ark->ask->vcek + report-signature (<Milan, Genoa or Turin>, signing key VCEK)
+PASS amd-revocation ARK-<product> CRL number <n> thisUpdate <time> nextUpdate <time>: ARK <serial> and ASK <serial> not revoked
 PASS reference-signature ed25519
 PASS reference-anti-rollback version <reference version> status active not_before <reference not_before> floor Some(<n>)
 PASS snp-guest-policy 0x<report policy, 16 hex> equals the signed guest_policy; debug and migrate_ma disabled
@@ -555,6 +569,18 @@ PASS snp-tcb-minimum reported_tcb bootloader=<b> tee=<t> snp=<s> microcode=<m> >
 PASS registry-signature ed25519
 PASS registry-anti-rollback chain-links revision <registry version> transition <64 hex> floor Some(<n>)
 ```
+
+The `amd-signing-key` line must be exactly:
+
+```text
+PASS amd-signing-key VCEK (accepted: VCEK)
+```
+
+The `amd-revocation` line must name the product of the `amd-chain` line, and
+its `thisUpdate` to `nextUpdate` window must contain the time `verdict` or
+`accept` runs, so a report made with a list that has since gone stale is
+refused: run the verifier again. The list itself is not a captured file; the
+verifier authenticated it, and the helper reads only this line.
 
 The reference version and `not_before` must be `reference.json`'s, the
 revision must be `registry.json`'s `version`, the policy and `reported_tcb`
@@ -686,8 +712,11 @@ It prints
 `ACCEPT` success covers only this bounded SNP evidence and the one TLS
 connection that carried it. It does not establish full TDX/GPU/PCK coverage,
 model/output authenticity, other or future connections, or secure deployment.
-At this pin the verifier does not check VCEK revocation (no CRL), does not
-support VLEK-signed reports, does not compare `family_id`, `image_id`,
+The revocation check covers AMD's root and intermediate keys. AMD publishes
+no revocation list for an individual VCEK (the verifier's README gives the
+reading of AMD's documents behind this); a vulnerable VCEK is retired through
+the TCB minimum. This skill does not accept VLEK-signed reports. At this pin
+the verifier does not compare `family_id`, `image_id`,
 `guest_svn` or `platform_info` (SMT, TSME and the other platform flags), and
 has no minimum for TCB components other than the four above;
 `--kds=false` uses the AMD chain the evidence carries.

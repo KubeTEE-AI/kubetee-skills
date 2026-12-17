@@ -23,27 +23,24 @@ Before publication, `docs/evidence/` records for every candidate:
 
 Packages reference public source and public verifier repositories by URL rather than vendoring their build trees. These outbound repositories have their own licences and trust decisions. Fetching a source reference is not a substitute for auditing the resulting downloaded artifact.
 
-## Generated verifier dependency lock
+## Verifier source pin and dependency lock
 
-`skills/kubetee-attestation-verification/references/verifier-Cargo.lock` is
-Cargo-generated dependency-resolution data, not original KubeTEE client source
-or a copied upstream source file. Cargo 1.97.1 generated it with
-`cargo generate-lockfile` from
+The attestation package builds
 `https://github.com/KubeTEE-AI/kubetee-attestation-verifier` at commit
-`6284a62d4d6d16979b29d5c33e692698090f4fef`. The package now pins commit
-`9f286f141c34b9c8792a64f95e591b217fa8196d`. Neither commit has an upstream
-`Cargo.lock`, and both workspace manifests (`Cargo.toml` and
-`kubetee-ea/Cargo.toml`) are byte-identical at the two commits, so the lock
-applies unchanged. A `cargo build --release --locked` of the pinned commit with
-this exact lock was observed on rustc/cargo 1.97.1.
-The exact lock, upstream manifest digest, generation command and commit, and
-build-use contract are recorded in the adjacent `verifier-build-provenance.json`.
+`b4ee8308cf4be3236f19be3dbb7636ace6f7e287`. That commit carries its own
+`Cargo.lock` (SHA-256
+`8e2de357c33e41a1e0d9821aaa5e965fb77514d7185b7f778fef610458e09551`), so the
+commit fixes the source, the manifests and the resolved dependencies. The
+package no longer ships `verifier-Cargo.lock`: versions up to 0.4.0 carried a
+Cargo-generated lock because the commits they pinned had none. A
+`cargo build --release --locked` of a fresh clone of the pinned commit was
+observed on rustc/cargo 1.97.1. The commit, the manifest and lock digests and
+the build-use contract are recorded in
+`skills/kubetee-attestation-verification/references/verifier-build-provenance.json`.
 
 The upstream verifier and workspace members are Apache-2.0 licensed, from its
-[`LICENSE` at the pinned commit](https://github.com/KubeTEE-AI/kubetee-attestation-verifier/blob/9f286f141c34b9c8792a64f95e591b217fa8196d/LICENSE),
-which is unchanged since the lock-generation commit.
-This generated lock record does not replace that license or change the client
-package's original-source licensing.
+[`LICENSE` at the pinned commit](https://github.com/KubeTEE-AI/kubetee-attestation-verifier/blob/b4ee8308cf4be3236f19be3dbb7636ace6f7e287/LICENSE).
+The package references that source by URL and does not vendor it.
 
 ## Modification policy
 
