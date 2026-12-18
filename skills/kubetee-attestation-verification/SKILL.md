@@ -61,7 +61,7 @@ authenticity, live service benchmarking, or gateway administration.
 
 Verifier source:
 `https://github.com/KubeTEE-AI/kubetee-attestation-verifier` at commit
-`b4ee8308cf4be3236f19be3dbb7636ace6f7e287`.
+`ae5fdbc9da2729111931e1225b03af8083f4aea9`.
 The pinned commit carries its own `Cargo.lock`, so the commit fixes the
 verifier source, its manifests and the resolved dependency versions and
 checksums; this package ships no lock. After verifying the exact source HEAD,
@@ -252,12 +252,14 @@ rejected; carry it forward as procedure step 3 says.
 Version 0.4.0 adds `config` (procedure step 7). The verifier pin, the lock,
 the capture and the state schema are unchanged.
 
-Version 0.5.0 pins verifier `b4ee830` and requires seventeen checks: the new
+Version 0.5.0 pins verifier `ae5fdbc` and requires seventeen checks: the new
 ones are `amd-signing-key` and `amd-revocation`. The verifier now fetches
 AMD's certificate revocation list, so the verifier step makes one network
 request unless `--amd-crl` is passed. The pinned commit has its own
 `Cargo.lock` and the package ships none. The capture and the state schema are
-unchanged.
+unchanged. The pinned verifier also has a `verify-backend` command, for the
+Intel TDX evidence a backend returns with a request. This skill does not run
+it: every step and the verdict here are about the gateway.
 
 ## What a complete PASS does and does not prove
 

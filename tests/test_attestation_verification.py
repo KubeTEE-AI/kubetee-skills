@@ -69,7 +69,10 @@ TCB_NAMES = ("bootloader", "tee", "snp", "microcode")
 TLS_KEY_CUSTODY_PASS = "PASS tls-key-custody the connection key is the quote-bound per-boot key"
 # Synthetic: the verifier recomputes the real digest over JCS(keyset).
 KEYSET_DIGEST = "sha256:" + "cd" * 32
-VERIFIER_COMMIT = "b4ee8308cf4be3236f19be3dbb7636ace6f7e287"
+VERIFIER_COMMIT = "ae5fdbc9da2729111931e1225b03af8083f4aea9"
+# The commit 0.5.0 pinned while it was in development. No released version
+# pinned it, so no file names it, in either form.
+UNRELEASED_VERIFIER_COMMIT = "b4ee8308cf4be3236f19be3dbb7636ace6f7e287"
 # The last pin, which had no upstream Cargo.lock: the package carried its own.
 PREVIOUS_VERIFIER_COMMIT = "9f286f141c34b9c8792a64f95e591b217fa8196d"
 # Cargo.lock as committed upstream at VERIFIER_COMMIT.
@@ -3321,6 +3324,18 @@ def test_every_verifier_pin_site_names_the_pinned_commit():
         assert PREVIOUS_VERIFIER_COMMIT not in text
 
     provenance_doc = (package.parents[1] / "docs" / "PROVENANCE.md").read_text()
+    compatibility_doc = (package.parents[1] / "docs" / "COMPATIBILITY.md").read_text()
+    # A pin that moved in one file and not in another builds one commit and
+    # documents another.
+    for text in (
+        skill,
+        runbook,
+        json.dumps(provenance),
+        provenance_doc,
+        compatibility_doc,
+    ):
+        assert UNRELEASED_VERIFIER_COMMIT[:7] not in text
+    assert f"`{VERIFIER_COMMIT[:7]}`" in compatibility_doc
     licence = "https://github.com/KubeTEE-AI/kubetee-attestation-verifier/blob/{}/LICENSE"
     assert licence.format(VERIFIER_COMMIT) in provenance_doc
     assert licence.format(PREVIOUS_VERIFIER_COMMIT) not in provenance_doc
@@ -3910,7 +3925,7 @@ def test_guard_messages_never_repeat_reference_or_report_content():
         "PASS registry-signature ed25519 synthetic",
         "PASS reference-signature ed25519 ",
         "PASS amd-chain ark->ask->vcek",
-        # The line of the pin before b4ee830, which names no product or key.
+        # The line of the 0.4.0 pin, which names no product or key.
         "PASS amd-chain ark->ask->vcek + report-signature",
         # A VLEK-signed report: the runbook never passes --accept-signing-key.
         "PASS amd-chain ark->asvk->vlek + report-signature (Genoa, signing key VLEK)",
@@ -4286,7 +4301,7 @@ def test_instructions_state_the_review_6_contract():
     assert "kubetee.public-snp-state/3" in skill
 
 
-# Verifier pin b4ee830: the AMD signing-key and revocation checks.
+# Verifier pin of 0.5.0: the AMD signing-key and revocation checks.
 
 
 def amd_report(**lines):

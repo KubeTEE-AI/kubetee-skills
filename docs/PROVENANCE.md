@@ -27,7 +27,7 @@ Packages reference public source and public verifier repositories by URL rather 
 
 The attestation package builds
 `https://github.com/KubeTEE-AI/kubetee-attestation-verifier` at commit
-`b4ee8308cf4be3236f19be3dbb7636ace6f7e287`. That commit carries its own
+`ae5fdbc9da2729111931e1225b03af8083f4aea9`. That commit carries its own
 `Cargo.lock` (SHA-256
 `8e2de357c33e41a1e0d9821aaa5e965fb77514d7185b7f778fef610458e09551`), so the
 commit fixes the source, the manifests and the resolved dependencies. The
@@ -39,7 +39,7 @@ the build-use contract are recorded in
 `skills/kubetee-attestation-verification/references/verifier-build-provenance.json`.
 
 The upstream verifier and workspace members are Apache-2.0 licensed, from its
-[`LICENSE` at the pinned commit](https://github.com/KubeTEE-AI/kubetee-attestation-verifier/blob/b4ee8308cf4be3236f19be3dbb7636ace6f7e287/LICENSE).
+[`LICENSE` at the pinned commit](https://github.com/KubeTEE-AI/kubetee-attestation-verifier/blob/ae5fdbc9da2729111931e1225b03af8083f4aea9/LICENSE).
 The package references that source by URL and does not vendor it.
 
 ## Modification policy

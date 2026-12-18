@@ -48,19 +48,21 @@ Version 0.4.0 adds step 9b, `config`: it checks the published gateway
 configuration against the HOST_DATA of the verified report and prints the
 privacy settings read from it. Nothing else changes.
 
-Version 0.5.0 pins verifier `b4ee830` and requires seventeen checks. The two
+Version 0.5.0 pins verifier `ae5fdbc` and requires seventeen checks. The two
 new ones are `amd-signing-key` and `amd-revocation`: the verifier fetches
 AMD's certificate revocation list in step 7, so that step is no longer
 offline unless you pass `--amd-crl`. The pinned commit carries its own
 `Cargo.lock`, so the package no longer ships one: step 1 checks the SHA-256 of
 the lock in the clone. The capture and the state schema are unchanged, and a
-capture made with 0.3.0 or later is still accepted.
+capture made with 0.3.0 or later is still accepted. The pinned verifier also
+has a `verify-backend` command for backend evidence; no step of this runbook
+runs it.
 
 ## 1. Obtain and build the reviewed source pin
 
 There is no installer or prebuilt release in this contract.
 The pinned commit carries its own `Cargo.lock`
-(commit `b4ee8308cf4be3236f19be3dbb7636ace6f7e287`), so the commit fixes both
+(commit `ae5fdbc9da2729111931e1225b03af8083f4aea9`), so the commit fixes both
 the verifier source and the resolved crate versions and checksums. Nothing is
 copied into the source tree. As a second check that does not depend on Git,
 verify the SHA-256 of that lock before building.
@@ -78,11 +80,11 @@ git clone https://github.com/KubeTEE-AI/kubetee-attestation-verifier.git "$WORK/
 ```
 
 ```sh
-git -C "$WORK/verifier-src" checkout --detach b4ee8308cf4be3236f19be3dbb7636ace6f7e287
+git -C "$WORK/verifier-src" checkout --detach ae5fdbc9da2729111931e1225b03af8083f4aea9
 ```
 
 ```sh
-test "$(git -C "$WORK/verifier-src" rev-parse HEAD)" = "b4ee8308cf4be3236f19be3dbb7636ace6f7e287"
+test "$(git -C "$WORK/verifier-src" rev-parse HEAD)" = "ae5fdbc9da2729111931e1225b03af8083f4aea9"
 ```
 
 ```sh

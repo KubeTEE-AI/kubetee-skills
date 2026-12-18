@@ -19,7 +19,7 @@ This file distinguishes source compatibility from an actually published client a
 | `kubetee-attestation-verification` | 0.3.0 | `kubetee.attestation.v2` and the independent KubeTEE verifier | Released | On the production Skills Hub | Not performed |
 | `kubetee-attestation-verification` | 0.3.1 | `kubetee.attestation.v2` and the independent KubeTEE verifier | Released | On the production Skills Hub (catalog sha256 `6a654f758eb7a450ef59e1e245c4c66a04807ba4eadfa65565fa6ccc8a3a8b80`, source `1b7ea4f`) | Not performed |
 | `kubetee-attestation-verification` | 0.4.0 | `kubetee.attestation.v2`, the independent KubeTEE verifier and the published gateway configuration | In development | Pending exact-digest approval | Not performed |
-| `kubetee-attestation-verification` | 0.5.0 | `kubetee.attestation.v2`, the independent KubeTEE verifier at `b4ee830` (AMD revocation list) and the published gateway configuration | In development | Pending exact-digest approval | Not performed |
+| `kubetee-attestation-verification` | 0.5.0 | `kubetee.attestation.v2`, the independent KubeTEE verifier at `ae5fdbc` (AMD revocation list) and the published gateway configuration | In development | Pending exact-digest approval | Not performed |
 | `kubetee-video-generation` | 0.1.0 | OpenAI-style videos API (create, poll, download) | Released | On the production Skills Hub since 2026-12-11 | Not performed |
 | `kubetee-video-generation` | 0.1.1 | OpenAI-style videos API (create, poll, download) | Superseded by 0.1.2 | Not published; to be withdrawn | Not performed |
 | `kubetee-video-generation` | 0.1.2 | OpenAI-style videos API (create, poll, download) | In development | Pending exact-digest approval | Not performed |
@@ -94,7 +94,7 @@ digests it recomputed, then the privacy settings read from that config. It
 fails closed: a missing document or any mismatch is `CONFIG NOT VERIFIED`. The
 verifier pin, the lock, the capture and the state schema are unchanged.
 
-Attestation 0.5.0 moves the verifier pin to `b4ee830`. The verifier now checks
+Attestation 0.5.0 moves the verifier pin to `ae5fdbc`. The verifier now checks
 AMD's certificate revocation list for the root and intermediate keys and
 prints which AMD key signed the report, so the helper requires seventeen
 checks: `amd-signing-key` and `amd-revocation` are new, and the `amd-chain`
