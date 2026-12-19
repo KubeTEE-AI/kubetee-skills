@@ -387,7 +387,9 @@ evidence bodies, nonces, CHIP_ID values or model/service claims.
 **One network request, or two.** With the pinned verifier this step is not
 offline. If AMD answers 429 Too Many Requests, the verifier waits the
 `Retry-After` time (10 seconds when none is given, at most 30) and sends the
-same request once more; a longer `Retry-After` or a second failure is a FAIL.
+same request once more. A `Retry-After` longer than 30 seconds or not given
+in seconds (for example an HTTP date) gets no retry, and that or a second
+failure is a FAIL.
 The verifier fetches AMD's certificate revocation list for the processor
 product of the report from `https://kdsintf.amd.com/vcek/v1/<product>/crl`
 (AMD's key distribution service, over TLS 1.2, the newest version that host
@@ -733,8 +735,8 @@ state.
 
 ## 9b. Optional: read the verified gateway configuration
 
-This step is optional. The audit's result is steps 7-9 (verifier exit 0,
-`verdict` and `accept`); this step adds a configuration check next to it and
+This step is optional. The audit's result is sections 7-9 of this runbook
+(verifier exit 0, `verdict` and `accept`; procedure steps 5-6 in `SKILL.md`); this step adds a configuration check next to it and
 never changes it. Run it only after verifier exit 0 (Gate 1) and a successful
 `verdict`, with the same inputs (append the same EAR arguments when EAR is
 present):
@@ -830,9 +832,9 @@ the chain failed, a document is missing (for example a release whose
 configuration was never published) or an input is unreadable. Exit 2 is never
 a configuration pass, and no privacy setting is printed with it. It does not
 turn a passed audit into a failed one: report the audit as passed and the
-configuration as not verified. Most often it means the running gateway release
-has a startup argv or policy rules this skill version has not reviewed (next
-paragraph); that is not, by itself, evidence of a problem, and not evidence
+configuration as not verified. A common cause is a running gateway release
+whose startup argv or policy rules this skill version has not reviewed (next
+paragraph), and a real digest mismatch reports the same; on its own it is not, by itself, evidence of a problem, and not evidence
 that the settings are as documented either.
 
 Why reviewed digests: whether the pinned `KUBETEE_CONFIG_SHA256` is enforced

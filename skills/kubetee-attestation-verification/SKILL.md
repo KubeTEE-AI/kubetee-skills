@@ -10,7 +10,7 @@ allowed-tools: Read, Glob, Grep
 permissions:
   - "file_read: caller-selected public evidence, verifier output, and audit state"
   - "file_write: caller-selected new capture files and accepted-state updates"
-  - "network: public KubeTEE evidence, signed references, the published gateway configuration and validated TLS; AMD's certificate revocation list, fetched by the verifier from kdsintf.amd.com"
+  - "network: public KubeTEE evidence, signed references, the published gateway configuration and validated TLS; AMD's certificate revocation list, fetched by the verifier from kdsintf.amd.com; building the verifier fetches its source from github.com and its crates from crates.io"
 ---
 
 # KubeTEE attestation verification
@@ -74,7 +74,8 @@ shell or substitute another verifier version.
 
 ## Procedure
 
-The required result is the hardware audit, steps 1-6: verifier exit 0,
+The required result is the hardware audit, steps 1-6 below (runbook
+sections 1-9): verifier exit 0,
 `VERDICT PASS` covered by `verdict`, and `ACCEPT`. Step 7 is an optional extra
 check of the gateway configuration. Its outcome is reported next to the audit
 result and never changes it: a passed audit with `CONFIG NOT VERIFIED` is
@@ -198,10 +199,10 @@ one call is gone in the next.
    Any mismatch, missing document or unreadable input prints
    `CONFIG NOT VERIFIED` and exits 2; nothing else is printed then, no digest
    and no setting. Report it plainly as "configuration not verified" next to
-   the audit result, which stays as steps 1-6 found it. The usual cause is that
+   the audit result, which stays as steps 1-6 found it. A common cause is that
    the gateway release running now has startup arguments or agent policy rules
-   this skill version has not reviewed, which happens with most gateway
-   releases. "Not verified" means this skill version could not check the
+   this skill version has not reviewed; a real digest mismatch reports the
+   same. "Not verified" means this skill version could not check the
    configuration; it is not, by itself, evidence of a problem, and it is not
    evidence that the settings are as documented either. Do not turn it into a
    failed run, and do not describe the privacy settings as verified. On a verified chain it first prints the attested HOST_DATA,

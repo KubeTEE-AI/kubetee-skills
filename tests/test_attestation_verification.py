@@ -4457,3 +4457,13 @@ def test_documents_describe_the_crl_request_and_the_offline_option():
     # The declared network scope names the new outbound request.
     assert "AMD's certificate revocation list" in skill.split("---")[1]
     assert 'version: "0.5.0"' in skill.split("---")[1]
+
+
+def test_the_wall_clock_reads_the_system_clock(monkeypatch):
+    # The autouse fixture pins _wall_clock; undo it to test the real one.
+    monkeypatch.undo()
+    import attestation_audit
+
+    reading = attestation_audit._wall_clock()
+    assert reading.tzinfo is not None
+    assert abs(reading - datetime.now(timezone.utc)) < timedelta(seconds=5)
