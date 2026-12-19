@@ -1401,7 +1401,7 @@ def test_skill_documents_follow_the_client_package_contract(name):
     assert frontmatter["name"] == name
     assert frontmatter["license"] == "PolyForm-Shield-1.0.0"
     assert frontmatter["compatibility"]
-    assert frontmatter["metadata"] == {"author": "KubeTEE-AI", "version": "0.1.2"}
+    assert frontmatter["metadata"] == {"author": "KubeTEE-AI", "version": "0.1.3"}
     assert frontmatter["allowed-tools"] == "Read, Glob, Grep"
     assert [grant.split(":", 1)[0] for grant in frontmatter["permissions"]][:2] == [
         "environment",
@@ -1481,6 +1481,7 @@ def test_compatibility_matrix_and_readme_list_each_new_skill(name):
     compatibility = (REPO_ROOT / "docs" / "COMPATIBILITY.md").read_text(encoding="utf-8")
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
 
+    assert f"| `{name}` | 0.1.3 |" in compatibility
     assert f"| `{name}` | 0.1.2 |" in compatibility
     assert f"| `{name}` | 0.1.1 |" in compatibility
     # The released version stays listed as what the Hub serves.
