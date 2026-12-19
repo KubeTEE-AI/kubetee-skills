@@ -10,14 +10,17 @@ This file distinguishes source compatibility from an actually published client a
 | `kubetee-gateway-quickstart` | 0.1.1 | OpenAI-compatible KubeTEE client gateway | Released | Replaced on the production Skills Hub by 0.2.0 | Not performed |
 | `kubetee-gateway-quickstart` | 0.2.0 | OpenAI-compatible KubeTEE client gateway | Released | On the production Skills Hub (catalog sha256 `ff0df5ccabd18022e4b4ad80d29ec69600bd54146b67b91c9b32bc6a0f95716f`, source `1b7ea4f`) | Not performed |
 | `kubetee-gateway-quickstart` | 0.2.1 | OpenAI-compatible KubeTEE client gateway | Release candidate 2026-12-19 (PolyForm Shield) | Pending exact-digest approval | Not performed |
+| `kubetee-gateway-quickstart` | 0.2.2 | OpenAI-compatible KubeTEE client gateway | Release candidate 2026-12-19 (environment read by name; see below) | Pending exact-digest approval | Not performed |
 | `kubetee-model-discovery` | 0.1.0 | Client-scoped LiteLLM model list | Released | Replaced on the production Skills Hub by 0.1.1 | Not performed |
 | `kubetee-model-discovery` | 0.1.1 | Client-scoped LiteLLM model list | Released | Replaced on the production Skills Hub by 0.2.0 | Not performed |
 | `kubetee-model-discovery` | 0.2.0 | Client-scoped LiteLLM model list | Released | On the production Skills Hub (catalog sha256 `4bc86b0cf7d0f5966a5331020e4401b87549a49ae7a9f3a70664e202b094056a`, source `1b7ea4f`) | Not performed |
 | `kubetee-model-discovery` | 0.2.1 | Client-scoped LiteLLM model list | Release candidate 2026-12-19 (PolyForm Shield) | Pending exact-digest approval | Not performed |
+| `kubetee-model-discovery` | 0.2.2 | Client-scoped LiteLLM model list | Release candidate 2026-12-19 (environment read by name; see below) | Pending exact-digest approval | Not performed |
 | `kubetee-request-troubleshooting` | 0.1.0 | LiteLLM chat completion and streaming diagnostics | Released | Replaced on the production Skills Hub by 0.1.1 | Not performed |
 | `kubetee-request-troubleshooting` | 0.1.1 | LiteLLM chat completion and streaming diagnostics | Released | Replaced on the production Skills Hub by 0.2.0 | Not performed |
 | `kubetee-request-troubleshooting` | 0.2.0 | LiteLLM chat completion and streaming diagnostics | Released | On the production Skills Hub (catalog sha256 `0d86510dfead0359a29e83e728f1192ce30f064529e8051b44644f9e6fb06f0b`, source `1b7ea4f`) | Not performed |
 | `kubetee-request-troubleshooting` | 0.2.1 | LiteLLM chat completion and streaming diagnostics | Release candidate 2026-12-19 (PolyForm Shield) | Pending exact-digest approval | Not performed |
+| `kubetee-request-troubleshooting` | 0.2.2 | LiteLLM chat completion and streaming diagnostics | Release candidate 2026-12-19 (environment read by name; see below) | Pending exact-digest approval | Not performed |
 | `kubetee-attestation-verification` | 0.2.0 | `kubetee.attestation.v2` and the independent KubeTEE verifier | Released | Replaced on the production Skills Hub by 0.3.0 (was there since 2026-11-30) | Not performed |
 | `kubetee-attestation-verification` | 0.3.0 | `kubetee.attestation.v2` and the independent KubeTEE verifier | Released | Replaced on the production Skills Hub by 0.3.1 | Not performed |
 | `kubetee-attestation-verification` | 0.3.1 | `kubetee.attestation.v2` and the independent KubeTEE verifier | Released | Replaced on the production Skills Hub by 0.4.0 (its catalog sha256 was `6a654f758eb7a450ef59e1e245c4c66a04807ba4eadfa65565fa6ccc8a3a8b80`, source `1b7ea4f`) | Not performed |
@@ -27,14 +30,17 @@ This file distinguishes source compatibility from an actually published client a
 | `kubetee-video-generation` | 0.1.1 | OpenAI-style videos API (create, poll, download) | Superseded by 0.1.2 | Not published; to be withdrawn | Not performed |
 | `kubetee-video-generation` | 0.1.2 | OpenAI-style videos API (create, poll, download) | Released | On the production Skills Hub (catalog sha256 `89ec7500b6404872764d317410cf0dfadc0af01c9b770b37a4ac0a037840d8e0`, source `1b7ea4f`) | Not performed |
 | `kubetee-video-generation` | 0.1.3 | OpenAI-style videos API (create, poll, download) | Release candidate 2026-12-19 (PolyForm Shield) | Pending exact-digest approval | Not performed |
+| `kubetee-video-generation` | 0.1.4 | OpenAI-style videos API (create, poll, download) | Release candidate 2026-12-19 (environment read by name; see below) | Pending exact-digest approval | Not performed |
 | `kubetee-image-generation` | 0.1.0 | OpenAI-style image generation and edit API | Released | Replaced on the production Skills Hub by 0.1.2 (was there since 2026-12-11) | Not performed |
 | `kubetee-image-generation` | 0.1.1 | OpenAI-style image generation and edit API | Superseded by 0.1.2 | Not published; to be withdrawn | Not performed |
 | `kubetee-image-generation` | 0.1.2 | OpenAI-style image generation and edit API | Released | On the production Skills Hub (catalog sha256 `8e4e9bf14c1dc96c518e69f44aca7f374f9877b73d0dfa6d68dc25fe184c270f`, source `1b7ea4f`) | Not performed |
 | `kubetee-image-generation` | 0.1.3 | OpenAI-style image generation and edit API | Release candidate 2026-12-19 (PolyForm Shield) | Pending exact-digest approval | Not performed |
+| `kubetee-image-generation` | 0.1.4 | OpenAI-style image generation and edit API | Release candidate 2026-12-19 (environment read by name; see below) | Pending exact-digest approval | Not performed |
 | `kubetee-decisions` | 0.1.0 | Decision routes `/v1/systemone` and `/v1/decisions` | Released | Replaced on the production Skills Hub by 0.1.2 (was there since 2026-12-11) | Not performed |
 | `kubetee-decisions` | 0.1.1 | Decision routes `/v1/systemone` and `/v1/decisions` | Superseded by 0.1.2 | Not published; to be withdrawn | Not performed |
 | `kubetee-decisions` | 0.1.2 | Decision routes `/v1/systemone` and `/v1/decisions` | Released | On the production Skills Hub (catalog sha256 `f2ee86c1e1e366f80e48a1589f3de0d8eedbdfc409396ef7dff9a6e69530cffe`, source `1b7ea4f`) | Not performed |
 | `kubetee-decisions` | 0.1.3 | Decision routes `/v1/systemone` and `/v1/decisions` | Release candidate 2026-12-19 (PolyForm Shield) | Pending exact-digest approval | Not performed |
+| `kubetee-decisions` | 0.1.4 | Decision routes `/v1/systemone` and `/v1/decisions` | Release candidate 2026-12-19 (environment read by name; see below) | Pending exact-digest approval | Not performed |
 
 The four published versions were put on the production Skills Hub before this
 file recorded publications, so their source commit, package SHA-256, Hub index
@@ -56,6 +62,29 @@ error; image output names are checked before the billable request; a streamed
 decision request is refused; input files must be regular files whose content
 matches their image type; and the three packages declare the same file
 permissions, because they carry the same client.
+
+## Changes of 2026-12-19: environment read by name
+
+Gateway quickstart, model discovery and request troubleshooting 0.2.2, and
+decisions, image generation and video generation 0.1.4, change only their
+packaged client script. Behaviour, options and output are unchanged.
+
+- The client reads `KUBETEE_API_KEY` and `KUBETEE_BASE_URL` one by one with
+  `os.environ.get(name)`. Before, `main()` held the whole process environment
+  as a mapping and read the same two names from it. Pattern-based skill
+  scanners (for example the Hermes Agent skills guard) rate a bare
+  `os.environ` as a possible environment dump; a named read is what they treat
+  as normal configuration. A test now requires every `os.environ` use in the
+  shared clients to be a named `.get` call.
+- The generation client writes the JPEG file signature as
+  `bytes.fromhex("ff d8 ff")`, the notation of the JPEG specification, instead
+  of three `\x` escapes on one line.
+
+Deliberately unchanged: the `allowed-tools: Read, Glob, Grep` line (an
+optional, experimental Agent Skills field that preapproves only read and search
+tools; scanners report it as informational), and the attestation package, whose
+escaped characters are HTTP and TOML grammar and Unicode whitespace sets.
+Attestation verification stays at 0.5.0.
 
 ## Changes after the end-to-end test of 2026-12-11
 

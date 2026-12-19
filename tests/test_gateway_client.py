@@ -1560,7 +1560,7 @@ def test_skill_documents_are_concise_client_only_and_have_required_metadata():
         assert len(frontmatter["description"]) <= 1024
         assert frontmatter["license"] == "PolyForm-Shield-1.0.0"
         assert frontmatter["compatibility"]
-        assert frontmatter["metadata"] == {"author": "KubeTEE-AI", "version": "0.2.1"}
+        assert frontmatter["metadata"] == {"author": "KubeTEE-AI", "version": "0.2.2"}
         assert frontmatter["allowed-tools"] == "Read, Glob, Grep"
         assert [grant.split(":", 1)[0] for grant in frontmatter["permissions"]] == [
             "environment",
