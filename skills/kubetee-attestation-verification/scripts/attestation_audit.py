@@ -1348,6 +1348,12 @@ def _crl_time(text: str) -> datetime:
         raise AuditError("verifier amd-revocation CRL is not current at this time") from exc
 
 
+def _wall_clock() -> datetime:
+    """The system clock, read apart from any caller-chosen comparison time."""
+
+    return datetime.now(timezone.utc)
+
+
 def _check_amd_revocation(report: str, now: datetime) -> None:
     """Require the CRL the verifier checked to fit the chain and this time.
 
@@ -1355,7 +1361,9 @@ def _check_amd_revocation(report: str, now: datetime) -> None:
     signature against the pinned AMD root key and prints its product and
     window. The helper requires that product to be the one the amd-chain line
     names and the window to contain the helper's own time, so a report made
-    with a CRL that has since gone stale is not accepted.
+    with a CRL that has since gone stale is not accepted. The comparison time
+    can be set with --now, so the list must also not be stale on the system
+    clock: a backdated --now cannot make an expired list current.
     """
 
     chain = _pass_line(report, AMD_CHAIN_PASS_RE)
@@ -1367,7 +1375,7 @@ def _check_amd_revocation(report: str, now: datetime) -> None:
     # Group 2 is the decimal CRL number (absent for the 0x form).
     this_update = _crl_time(revocation.group(3))
     next_update = _crl_time(revocation.group(4))
-    if not this_update <= now < next_update:
+    if not this_update <= now < next_update or next_update <= _wall_clock():
         raise AuditError("verifier amd-revocation CRL is not current at this time")
 
 

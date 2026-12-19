@@ -21,8 +21,8 @@ inference-output, or full-system
 verifier. All public inputs are unauthenticated until the source-built verifier
 checks them; the Python input guard alone is not attestation.
 
-**What is verified: the gateway, not a model.** The audit covers the
-confidential VM that serves the public KubeTEE gateway. It does not
+**What is verified: the gateway, not a model.** The audit covers the public
+KubeTEE gateway, which runs in a TEE (an AMD SEV-SNP guest). It does not
 verify an individual model, which model answered a request, or any answer.
 
 ## When to use
@@ -127,7 +127,9 @@ one call is gone in the next.
    shell tool result before any helper verdict or acceptance command. Run the
    runbook's `ear_token` check first: it prints whether `appraisal.ear_token`
    is present, which selects the verifier command. The verifier makes one
-   network request here: it fetches AMD's certificate revocation list from
+   network request here, or two if AMD answers the first with 429 Too Many
+   Requests (it then waits the `Retry-After` time, at most 30 seconds, and
+   tries once more): it fetches AMD's certificate revocation list from
    `https://kdsintf.amd.com/vcek/v1/<product>/crl` and checks it against the
    AMD root key built into the verifier. The request names the processor
    product and nothing from the capture. Pass `--amd-crl` with a list you
@@ -155,7 +157,10 @@ one call is gone in the next.
    (the leaf as `tls_leaf_sha256`) to the nonce, registry revision and
    reference version, and persists only then. It records the time `accept`
    runs, not the capture time; only the evidence's `keyset.not_after` bounds a
-   capture's age, so accept soon after collecting. `ACCEPT` prints only the
+   capture's age, so accept soon after collecting. `--now` sets the
+   comparison time for reproducing an evaluation, but it cannot make an
+   expired revocation list current: the list's `nextUpdate` must also be
+   after the system clock. `ACCEPT` prints only the
    accepted entry count and the two floors, never source evidence or a machine
    identity.
 
@@ -254,8 +259,8 @@ the capture and the state schema are unchanged.
 
 Version 0.5.0 pins verifier `ae5fdbc` and requires seventeen checks: the new
 ones are `amd-signing-key` and `amd-revocation`. The verifier now fetches
-AMD's certificate revocation list, so the verifier step makes one network
-request unless `--amd-crl` is passed. The pinned commit has its own
+AMD's certificate revocation list, so the verifier step makes a network
+request (one, or two after a 429 from AMD) unless `--amd-crl` is passed. The pinned commit has its own
 `Cargo.lock` and the package ships none. The capture and the state schema are
 unchanged. The pinned verifier also has a `verify-backend` command, for the
 Intel TDX evidence a backend returns with a request. This skill does not run
@@ -316,9 +321,11 @@ digests checked against the report, not from the transport.
 
 It does not attest TDX controls, TDX/GPU/PCK/PIID identity, backend execution,
 model weights, a particular prompt/completion, or future connections. The
-revocation check covers AMD's root and intermediate keys: AMD publishes no
-revocation list for an individual VCEK, and a vulnerable VCEK is retired
-through the TCB minimum. This skill does not accept VLEK-signed reports. At
+revocation check covers AMD's root and intermediate keys only: the verifier
+does not check whether the individual VCEK that signed the report is revoked.
+What it checks for the VCEK is that its certificate chains to those keys and
+that the reported TCB meets the signed minimum. This skill does not accept
+VLEK-signed reports. At
 this pin the verifier does not compare `family_id`, `image_id`, `guest_svn` or
 `platform_info` (SMT, TSME and the other platform flags), and refuses
 rather than judges a report with an FMC TCB component, for which the

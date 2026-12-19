@@ -42,6 +42,17 @@ FRESH = "a1" * 32
 PREVIOUS = "b2" * 32
 NOW = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
 EVIDENCE_URL = f"https://llm.kubetee.ai/v1/attestation?nonce={FRESH}"
+
+
+@pytest.fixture(autouse=True)
+def _pinned_wall_clock(monkeypatch):
+    """The CRL staleness check also reads the system clock: pin it to NOW."""
+
+    import attestation_audit
+
+    monkeypatch.setattr(attestation_audit, "_wall_clock", lambda: NOW)
+
+
 REFERENCE_URL = "https://kubetee.ai/.well-known/tee-measurements.json"
 REGISTRY_URL = "https://kubetee.ai/.well-known/tee-measurements-registry.json"
 
@@ -4208,7 +4219,8 @@ def test_instructions_state_the_review_5_contract():
     # N1: what the pin still does not check.
     for text in (words, skill):
         assert "does not check VCEK revocation (no CRL)" not in text
-        assert "AMD publishes no revocation list for an individual VCEK" in text
+        assert "AMD publishes no revocation list" not in text
+        assert "does not check whether the individual VCEK that signed the report is" in text
         assert "does not accept VLEK-signed reports" in text
 
 
@@ -4369,6 +4381,36 @@ def test_a_crl_window_that_does_not_contain_now_is_rejected(this_update, next_up
     assert check_absent(report) == set(REQUIRED_CHECKS)
     with pytest.raises(AuditError, match="^verifier amd-revocation CRL is not current"):
         audit._check_amd_revocation(report, NOW)
+
+
+def test_a_backdated_now_cannot_make_a_stale_crl_current(monkeypatch):
+    # The window contains the backdated comparison time, but the list's
+    # nextUpdate has passed on the system clock: stale, whatever --now says.
+    report = amd_report(
+        crl=crl_line(this_update="2026-10-01T00:00:00Z", next_update="2026-11-01T00:00:00Z")
+    )
+    backdated = datetime(2026, 10, 15, tzinfo=timezone.utc)
+    with pytest.raises(AuditError, match="^verifier amd-revocation CRL is not current"):
+        audit._check_amd_revocation(report, backdated)
+    # The boundary: nextUpdate equal to the system clock is stale too.
+    monkeypatch.setattr(audit, "_wall_clock", lambda: datetime(2026, 11, 1, tzinfo=timezone.utc))
+    with pytest.raises(AuditError, match="^verifier amd-revocation CRL is not current"):
+        audit._check_amd_revocation(report, backdated)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+def test_cli_now_cannot_backdate_the_crl_staleness_check(tmp_path, leaf, monkeypatch, capsys):
+    write_audit_inputs(tmp_path, leaf)
+    # Every input is valid at NOW, and the list's window contains NOW.
+    window = crl_line(this_update="2026-11-24T03:56:04Z", next_update="2026-11-30T12:00:01Z")
+    (tmp_path / "verdict.txt").write_text(amd_report(crl=window), encoding="utf-8")
+    argv = ["verdict", *cli_inputs(tmp_path)]  # ends with --now NOW
+    assert main(argv) == 0
+    capsys.readouterr()
+    # A day later on the system clock the list has expired: --now NOW no longer helps.
+    monkeypatch.setattr(audit, "_wall_clock", lambda: NOW + timedelta(days=1))
+    assert main(argv) != 0
+    assert "verifier amd-revocation CRL is not current" in capsys.readouterr().err
 
 
 def test_a_crl_window_holds_at_its_first_instant():

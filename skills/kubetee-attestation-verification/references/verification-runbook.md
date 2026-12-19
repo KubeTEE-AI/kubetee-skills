@@ -384,7 +384,10 @@ evidence bodies, nonces, CHIP_ID values or model/service claims.
 
 ## 7. Run the verifier and require actual exit 0
 
-**One network request.** With the pinned verifier this step is not offline.
+**One network request, or two.** With the pinned verifier this step is not
+offline. If AMD answers 429 Too Many Requests, the verifier waits the
+`Retry-After` time (10 seconds when none is given, at most 30) and sends the
+same request once more; a longer `Retry-After` or a second failure is a FAIL.
 The verifier fetches AMD's certificate revocation list for the processor
 product of the report from `https://kdsintf.amd.com/vcek/v1/<product>/crl`
 (AMD's key distribution service, over TLS 1.2, the newest version that host
@@ -663,7 +666,9 @@ For present EAR, append the identical three EAR policy arguments used in steps
 7-8. On success the helper records accepted timestamp, request nonce, signed
 registry and reference versions, and SHA-256 of exact request/evidence/reference/registry/
 TLS leaf/report bytes (the leaf as `tls_leaf_sha256`). The accepted timestamp
-is the time `accept` runs (or its `--now`), not the capture time. Nothing but
+is the time `accept` runs (or its `--now`), not the capture time. `--now`
+cannot backdate the revocation-list check: the list's `nextUpdate` must be
+after both `--now` and the system clock. Nothing but
 the evidence's `keyset.not_after` bounds a capture's age: `verdict` and
 `accept` admit it while that instant is still in the future, so run them soon
 after `collect`. It stores no
@@ -714,10 +719,11 @@ It prints
 `ACCEPT` success covers only this bounded SNP evidence and the one TLS
 connection that carried it. It does not establish full TDX/GPU/PCK coverage,
 model/output authenticity, other or future connections, or secure deployment.
-The revocation check covers AMD's root and intermediate keys. AMD publishes
-no revocation list for an individual VCEK (the verifier's README gives the
-reading of AMD's documents behind this); a vulnerable VCEK is retired through
-the TCB minimum. This skill does not accept VLEK-signed reports. At this pin
+The revocation check covers AMD's root and intermediate keys only: the
+verifier does not check whether the individual VCEK that signed the report is
+revoked. For the VCEK it checks that the certificate chains to those keys and
+that the reported TCB meets the signed minimum. This skill does not accept
+VLEK-signed reports. At this pin
 the verifier does not compare `family_id`, `image_id`,
 `guest_svn` or `platform_info` (SMT, TSME and the other platform flags), and
 has no minimum for TCB components other than the four above;

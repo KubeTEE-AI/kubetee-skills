@@ -46,6 +46,16 @@ from test_attestation_verification import (
     write_capture_manifest,
 )
 
+
+@pytest.fixture(autouse=True)
+def _pinned_wall_clock(monkeypatch):
+    """The CRL staleness check also reads the system clock: pin it to NOW."""
+
+    import attestation_audit
+
+    monkeypatch.setattr(attestation_audit, "_wall_clock", lambda: NOW)
+
+
 pytestmark = pytest.mark.skipif(
     os.name != "posix", reason="secure descriptors/owner modes require POSIX"
 )
