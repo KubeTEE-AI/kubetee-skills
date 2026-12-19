@@ -58,7 +58,8 @@ _UPLOAD_TYPES = {
 }
 _IMAGE_MAGIC = (
     (b"\x89PNG\r\n\x1a\n", "png"),
-    (b"\xff\xd8\xff", "jpg"),
+    # JPEG: the SOI marker FF D8, then the FF that opens the next marker.
+    (bytes.fromhex("ff d8 ff"), "jpg"),
 )
 _OUTPUT_KINDS = tuple(kind for _, kind in _IMAGE_MAGIC)
 _PLACEHOLDER_CREDENTIALS = {
@@ -1330,6 +1331,15 @@ def _run(client: GenerationClient, arguments: argparse.Namespace) -> dict[str, A
     )
 
 
+def _setting(
+    environ: Mapping[str, str] | None, name: str, default: str | None = None
+) -> str | None:
+    """Read one named variable: from *environ* when a caller passes one, else the process environment."""
+    if environ is not None:
+        return environ.get(name, default)
+    return os.environ.get(name, default)
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -1338,7 +1348,6 @@ def main(
     stdout: Any = None,
 ) -> int:
     output = stdout or sys.stdout
-    environment = os.environ if environ is None else environ
     operation = "unknown"
 
     def write(value: Any) -> None:
@@ -1349,8 +1358,8 @@ def main(
         arguments = _parser().parse_args(argv)
         operation = arguments.command
         client = GenerationClient(
-            environment.get("KUBETEE_API_KEY"),
-            base_url=arguments.base_url or environment.get("KUBETEE_BASE_URL", DEFAULT_BASE_URL),
+            _setting(environ, "KUBETEE_API_KEY"),
+            base_url=arguments.base_url or _setting(environ, "KUBETEE_BASE_URL", DEFAULT_BASE_URL),
             allow_custom_base=arguments.allow_custom_base,
             transport=transport,
             timeout=arguments.timeout,

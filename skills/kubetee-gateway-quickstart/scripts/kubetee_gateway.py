@@ -1141,6 +1141,15 @@ def _json_write(output: Any, stream: Any) -> None:
     print(rendered, file=stream)
 
 
+def _setting(
+    environ: Mapping[str, str] | None, name: str, default: str | None = None
+) -> str | None:
+    """Read one named variable: from *environ* when a caller passes one, else the process environment."""
+    if environ is not None:
+        return environ.get(name, default)
+    return os.environ.get(name, default)
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -1149,19 +1158,18 @@ def main(
     stdout: Any = None,
 ) -> int:
     output = stdout or sys.stdout
-    environment = os.environ if environ is None else environ
     operation = "unknown"
     try:
         arguments = _parser().parse_args(argv)
         operation = arguments.command
         # The public catalog takes no credential, so that one command runs without a key
         # and never reads the variable.
-        api_key = None if operation == "catalog" else environment.get("KUBETEE_API_KEY")
+        api_key = None if operation == "catalog" else _setting(environ, "KUBETEE_API_KEY")
         if api_key is None and operation != "catalog":
             raise ConfigError("KUBETEE_API_KEY must be set to a client-scoped key")
         client = GatewayClient(
             api_key,
-            base_url=arguments.base_url or environment.get("KUBETEE_BASE_URL", DEFAULT_BASE_URL),
+            base_url=arguments.base_url or _setting(environ, "KUBETEE_BASE_URL", DEFAULT_BASE_URL),
             allow_custom_base=arguments.allow_custom_base,
             transport=transport,
             timeout=arguments.timeout,
