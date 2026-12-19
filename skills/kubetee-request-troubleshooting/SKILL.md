@@ -75,3 +75,10 @@ Add `--show-content` only when the user explicitly permits generated content and
 Use the official HTTPS base for production. A controlled development base needs `--base-url` plus `--allow-custom-base`. Custom HTTP and HTTPS bases are restricted to loopback hosts. Embedded credentials, ambiguous URL parts, and redirects are refused. The TLS context requires at least TLS 1.3 and all reads are bounded.
 
 A diagnosis is complete only when claims match the individual checks and no unapproved inference or retry occurred. Escalation evidence may include statuses, categories, allowed call/routing metadata, and timings—but never keys, authorization values, process arguments, hidden content, backend pod data, or administrative operations.
+
+## License
+
+Required Notice: Copyright (c) 2026 KubeTEE AI LTD (https://kubetee.ai)
+
+This package is licensed under the PolyForm Shield License 1.0.0:
+<https://polyformproject.org/licenses/shield/1.0.0>.

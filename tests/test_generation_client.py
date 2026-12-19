@@ -1383,6 +1383,13 @@ def test_packaged_client_is_an_exact_copy_and_the_skill_packages_reproducibly(tm
         assert archive.read("scripts/kubetee_generation.py") == canonical
 
 
+LICENCE_SECTION = (
+    "\nRequired Notice: Copyright (c) 2026 KubeTEE AI LTD (https://kubetee.ai)\n"
+    "\nThis package is licensed under the PolyForm Shield License 1.0.0:\n"
+    "<https://polyformproject.org/licenses/shield/1.0.0>.\n"
+)
+
+
 @pytest.mark.parametrize("name", SKILLS)
 def test_skill_documents_follow_the_client_package_contract(name):
     import yaml
@@ -1414,7 +1421,12 @@ def test_skill_documents_follow_the_client_package_contract(name):
     assert "--approved-model APPROVED_MODEL" in document
     assert "`model_source`" in document and "The client never picks one" in document
     assert "never sent with a model" in document
-    hosts = set(re.findall(r"https?://([A-Za-z0-9.-]+)", document))
+    # The closing licence section names the licensor's site and the terms'
+    # URL; neither is fetched. It must be exactly that text, and nothing
+    # before it may name another host.
+    body, _, licence = document.partition("\n## License\n")
+    assert licence == LICENCE_SECTION
+    hosts = set(re.findall(r"https?://([A-Za-z0-9.-]+)", body))
     assert hosts <= {"llm.kubetee.ai"}
     for route in ("/model/info", "/model_group/info", "/v1/v1", "/public/v1/model_hub"):
         assert route not in document

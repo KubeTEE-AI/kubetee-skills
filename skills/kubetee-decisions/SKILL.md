@@ -119,3 +119,10 @@ A custom URL requires both `--base-url` and `--allow-custom-base`. Custom HTTP a
 ## Verification
 
 The work is complete when the user approved the billable request, exactly one request was sent, and the reported answers, `usage` and `coverage` came from that response. To audit the confidential-computing evidence of the gateway that served the request, use the `kubetee-attestation-verification` skill; it audits the gateway's public evidence and does not by itself prove what produced a given answer.
+
+## License
+
+Required Notice: Copyright (c) 2026 KubeTEE AI LTD (https://kubetee.ai)
+
+This package is licensed under the PolyForm Shield License 1.0.0:
+<https://polyformproject.org/licenses/shield/1.0.0>.

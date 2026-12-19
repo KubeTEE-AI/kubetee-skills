@@ -78,3 +78,10 @@ For a deliberately controlled development gateway, use `--base-url URL --allow-c
 ## Verification
 
 A quickstart is complete only when the selected evidence supports the claim: health checks prove only their respective root probes, a 200 model list proves discovery for this key, and a separate completion proves only that explicit request. Report failures without repeating credentials or hidden content.
+
+## License
+
+Required Notice: Copyright (c) 2026 KubeTEE AI LTD (https://kubetee.ai)
+
+This package is licensed under the PolyForm Shield License 1.0.0:
+<https://polyformproject.org/licenses/shield/1.0.0>.

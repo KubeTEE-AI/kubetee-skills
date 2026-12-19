@@ -368,3 +368,10 @@ manifests, reports, measurements, CHIP_ID values, or live fixtures.
   establish live service behavior. Cryptographic authentication remains the
   pinned verifier's responsibility; a structural PASS checks input shape and
   is not a signature check or an attestation badge.
+
+## License
+
+Required Notice: Copyright (c) 2026 KubeTEE AI LTD (https://kubetee.ai)
+
+This package is licensed under the PolyForm Shield License 1.0.0:
+<https://polyformproject.org/licenses/shield/1.0.0>.
