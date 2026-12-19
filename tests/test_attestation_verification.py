@@ -3306,7 +3306,10 @@ def test_verifier_lock_provenance_and_runbook_build_contract():
     skill_words = " ".join((SCRIPT_DIR.parent / "SKILL.md").read_text().split())
     assert "omits its dependency lockfile" not in skill_words
     assert "verifier-Cargo.lock" not in skill_words
-    assert "The pinned commit carries its own `Cargo.lock`" in skill_words
+    # Plain text in SKILL.md: SkillSpector reads a code-marked file name as a
+    # bundled file, and the package ships no lock (reference_missing).
+    assert "The pinned commit carries its own Cargo.lock" in skill_words
+    assert "`Cargo.lock`" not in skill_words
     assert UPSTREAM_LOCK_SHA256 in skill_words
 
 

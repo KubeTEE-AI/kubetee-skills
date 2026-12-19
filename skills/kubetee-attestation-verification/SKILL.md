@@ -63,7 +63,7 @@ authenticity, live service benchmarking, or gateway administration.
 Verifier source:
 `https://github.com/KubeTEE-AI/kubetee-attestation-verifier` at commit
 `ae5fdbc9da2729111931e1225b03af8083f4aea9`.
-The pinned commit carries its own `Cargo.lock`, so the commit fixes the
+The pinned commit carries its own Cargo.lock, so the commit fixes the
 verifier source, its manifests and the resolved dependency versions and
 checksums; this package ships no lock. After verifying the exact source HEAD,
 check that the lock in the clone has SHA-256
@@ -88,7 +88,7 @@ runbook shows `$WORK`, `$RUN`, `$STATE`, `$NONCE` or a floor, since a variable s
 one call is gone in the next.
 
 1. **Build and inspect the pinned source.** Follow runbook steps 1-2. Confirm
-   the full HEAD, hash-check the `Cargo.lock` of the clone, and confirm Rust,
+   the full HEAD, hash-check the Cargo.lock of the clone, and confirm Rust,
    C compiler and CMake prerequisites before requiring the locked build to
    exit 0. Never use `--no-reference-signature`, `--allow-kbs-tls-key` or
    `--accept-signing-key`; omitting `--signing-key` selects the verifier's
@@ -276,7 +276,7 @@ Version 0.5.0 pins verifier `ae5fdbc` and requires seventeen checks: the new
 ones are `amd-signing-key` and `amd-revocation`. The verifier now fetches
 AMD's certificate revocation list, so the verifier step makes a network
 request (one, or two after a 429 from AMD) unless `--amd-crl` is passed. The pinned commit has its own
-`Cargo.lock` and the package ships none. The capture and the state schema are
+Cargo.lock and the package ships none. The capture and the state schema are
 unchanged. The pinned verifier also has a `verify-backend` command, for the
 Intel TDX evidence a backend returns with a request. This skill does not run
 it: every step and the verdict here are about the gateway.
