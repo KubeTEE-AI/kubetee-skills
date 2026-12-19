@@ -1,11 +1,11 @@
 ---
 name: kubetee-model-discovery
 description: Discover and select currently served models for one client key.
-license: MIT
+license: PolyForm-Shield-1.0.0
 compatibility: Python 3.10+ with TLS 1.3; KubeTEE OpenAI-compatible client gateway
 metadata:
   author: KubeTEE-AI
-  version: "0.2.0"
+  version: "0.2.1"
 allowed-tools: Read, Glob, Grep
 permissions:
   - "environment: KUBETEE_API_KEY and KUBETEE_BASE_URL"
@@ -84,3 +84,10 @@ A custom URL requires both `--base-url` and `--allow-custom-base`. Custom HTTP a
 ## Verification
 
 Discovery is complete when the output is a successful current response and every reported ID came from that response. If selection is requested, verify that the selected value exactly matches one displayed ID and leave any inference as a separate explicit action.
+
+## License
+
+Required Notice: Copyright (c) 2026 KubeTEE AI LTD (https://kubetee.ai)
+
+This package is licensed under the PolyForm Shield License 1.0.0:
+<https://polyformproject.org/licenses/shield/1.0.0>.

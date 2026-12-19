@@ -1,11 +1,11 @@
 ---
 name: kubetee-image-generation
 description: Generate or edit images through the KubeTEE gateway and save the decoded files.
-license: MIT
+license: PolyForm-Shield-1.0.0
 compatibility: Python 3.10+ with TLS 1.3; KubeTEE OpenAI-compatible client gateway
 metadata:
   author: KubeTEE-AI
-  version: "0.1.2"
+  version: "0.1.3"
 allowed-tools: Read, Glob, Grep
 permissions:
   - "environment: KUBETEE_API_KEY and KUBETEE_BASE_URL"
@@ -83,3 +83,10 @@ A custom URL requires both `--base-url` and `--allow-custom-base`. Custom HTTP a
 ## Verification
 
 The work is complete when the user approved the billable request, exactly one request was sent, and every written file was reported with its `bytes` and `sha256`. To audit the confidential-computing evidence of the gateway that served the request, use the `kubetee-attestation-verification` skill; it audits the gateway's public evidence and does not by itself prove what produced a given image.
+
+## License
+
+Required Notice: Copyright (c) 2026 KubeTEE AI LTD (https://kubetee.ai)
+
+This package is licensed under the PolyForm Shield License 1.0.0:
+<https://polyformproject.org/licenses/shield/1.0.0>.

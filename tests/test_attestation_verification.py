@@ -42,6 +42,17 @@ FRESH = "a1" * 32
 PREVIOUS = "b2" * 32
 NOW = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
 EVIDENCE_URL = f"https://llm.kubetee.ai/v1/attestation?nonce={FRESH}"
+
+
+@pytest.fixture(autouse=True)
+def _pinned_wall_clock(monkeypatch):
+    """The CRL staleness check also reads the system clock: pin it to NOW."""
+
+    import attestation_audit
+
+    monkeypatch.setattr(attestation_audit, "_wall_clock", lambda: NOW)
+
+
 REFERENCE_URL = "https://kubetee.ai/.well-known/tee-measurements.json"
 REGISTRY_URL = "https://kubetee.ai/.well-known/tee-measurements-registry.json"
 
@@ -49,6 +60,8 @@ REGISTRY_URL = "https://kubetee.ai/.well-known/tee-measurements-registry.json"
 REQUIRED_CHECKS = (
     "protocol-label",
     "amd-chain",
+    "amd-signing-key",
+    "amd-revocation",
     "request-binding",
     "deployment-config",
     "reference-signature",
@@ -67,10 +80,22 @@ TCB_NAMES = ("bootloader", "tee", "snp", "microcode")
 TLS_KEY_CUSTODY_PASS = "PASS tls-key-custody the connection key is the quote-bound per-boot key"
 # Synthetic: the verifier recomputes the real digest over JCS(keyset).
 KEYSET_DIGEST = "sha256:" + "cd" * 32
-VERIFIER_COMMIT = "9f286f141c34b9c8792a64f95e591b217fa8196d"
-# The bundled lock was generated at the previous pin; both upstream workspace
-# manifests are byte-identical at VERIFIER_COMMIT.
-LOCK_GENERATION_COMMIT = "6284a62d4d6d16979b29d5c33e692698090f4fef"
+VERIFIER_COMMIT = "ae5fdbc9da2729111931e1225b03af8083f4aea9"
+# The commit 0.5.0 pinned while it was in development. No released version
+# pinned it, so no file names it, in either form.
+UNRELEASED_VERIFIER_COMMIT = "b4ee8308cf4be3236f19be3dbb7636ace6f7e287"
+# The last pin, which had no upstream Cargo.lock: the package carried its own.
+PREVIOUS_VERIFIER_COMMIT = "9f286f141c34b9c8792a64f95e591b217fa8196d"
+# Cargo.lock as committed upstream at VERIFIER_COMMIT.
+UPSTREAM_LOCK_SHA256 = "8e2de357c33e41a1e0d9821aaa5e965fb77514d7185b7f778fef610458e09551"
+# The pinned verifier's AMD lines (lib.rs verify) for a VCEK-signed report.
+AMD_CHAIN_PASS = "PASS amd-chain ark->ask->vcek + report-signature (Genoa, signing key VCEK)"
+AMD_SIGNING_KEY_PASS = "PASS amd-signing-key VCEK (accepted: VCEK)"
+# Synthetic CRL window around NOW; the serials have AMD's shape.
+AMD_REVOCATION_PASS = (
+    "PASS amd-revocation ARK-Genoa CRL number 13 thisUpdate 2026-11-24T03:56:04Z "
+    "nextUpdate 2027-01-09T01:00:00Z: ARK 020000 and ASK 020002 not revoked"
+)
 
 
 # A synthetic reference in the published kubetee.tee-measurements/2 shape, with
@@ -193,7 +218,9 @@ def healthy_report(*, registry_version=7, reference_version=REFERENCE_VERSION):
 
     tcb = " ".join(f"{name}={REPORTED_TCB[name]}" for name in TCB_NAMES)
     exact = {
-        "amd-chain": "PASS amd-chain ark->ask->vcek + report-signature",
+        "amd-chain": AMD_CHAIN_PASS,
+        "amd-signing-key": AMD_SIGNING_KEY_PASS,
+        "amd-revocation": AMD_REVOCATION_PASS,
         "reference-signature": "PASS reference-signature ed25519",
         "reference-anti-rollback": (
             f"PASS reference-anti-rollback version {reference_version} status active "
@@ -220,7 +247,7 @@ def healthy_report(*, registry_version=7, reference_version=REFERENCE_VERSION):
         "tls-key-custody": TLS_KEY_CUSTODY_PASS,
     }
     lines = [exact.get(name, f"PASS {name} synthetic reason") for name in REQUIRED_CHECKS]
-    lines.insert(2, "SKIP trustee-ear optional appraisal absent")
+    lines.insert(4, "SKIP trustee-ear optional appraisal absent")
     # Pinned-verifier order: the SNP registry SKIP precedes key-possession and
     # tls-key-custody.
     lines.insert(
@@ -1663,7 +1690,9 @@ def pinned_verifier_report(reference_measurement):
 
     lines = [
         "PASS protocol-label report_data_input = kubetee.attestation.v2",
-        "PASS amd-chain ark->ask->vcek + report-signature",
+        AMD_CHAIN_PASS,
+        AMD_SIGNING_KEY_PASS,
+        AMD_REVOCATION_PASS,
         "SKIP trustee-ear optional appraisal absent",
         "PASS request-binding report_data = SHA-384(tag||framed(pkix,nonce,context))||16-zeros",
         "PASS deployment-config sha384(initdata_toml) binds SNP host_data and any TDX mrconfigid",
@@ -3207,36 +3236,31 @@ def test_acceptance_helpers_require_no_credentials_or_wall_clock_for_tests():
 
 def test_verifier_lock_provenance_and_runbook_build_contract():
     references = SCRIPT_DIR.parent / "references"
-    lock_sha256 = "9badc5ce0d907e8cf5615fef2bc5a22081a4a432af820ad255ff14f778cdc3d8"
     commit = VERIFIER_COMMIT
 
-    lock = (references / "verifier-Cargo.lock").read_bytes()
-    assert hashlib.sha256(lock).hexdigest() == lock_sha256
+    # The pinned commit carries its own Cargo.lock: the package ships none.
+    assert not (references / "verifier-Cargo.lock").exists()
     provenance = json.loads((references / "verifier-build-provenance.json").read_text())
-    assert provenance["upstream_url"] == (
-        "https://github.com/KubeTEE-AI/kubetee-attestation-verifier"
-    )
-    assert provenance["upstream_commit"] == commit
-    assert provenance["upstream_cargo_lock_present"] is False
-    assert provenance["upstream_license"] == "Apache-2.0"
-    assert provenance["upstream_cargo_toml_sha256"] == (
-        "1fd781913b0c23a8d58803006d6c79e1094babe5692608b0ee3e1def49b1130e"
-    )
-    assert provenance["bundled_lock"] == {
-        "filename": "verifier-Cargo.lock",
-        "sha256": lock_sha256,
-        "generation_command": "cargo generate-lockfile",
-        "cargo_version": "1.97.1",
-        "generated_at_upstream_commit": LOCK_GENERATION_COMMIT,
-    }
-    assert provenance["build"] == {
-        "command": "cargo build --release --locked",
-        "requires_bundled_lock_because_upstream_lock_absent": True,
-        "features": ["crypto_nossl", "rust_crypto"],
-        "requires_c_compiler": True,
-        "requires_cmake": True,
-        "requires_openssl_development_package": False,
-        "observed_success_toolchain": {"rustc": "1.97.1", "cargo": "1.97.1"},
+    assert provenance == {
+        "schema": "kubetee.verifier-build-provenance/2",
+        "upstream_url": "https://github.com/KubeTEE-AI/kubetee-attestation-verifier",
+        "upstream_commit": commit,
+        "upstream_license": "Apache-2.0",
+        "upstream_license_path": "LICENSE",
+        "upstream_cargo_toml_sha256": (
+            "791c9c4cf07f52fa36a10f61fc227152fcda25980b12230c78384d13cd45388a"
+        ),
+        "upstream_cargo_lock_present": True,
+        "upstream_cargo_lock_sha256": UPSTREAM_LOCK_SHA256,
+        "build": {
+            "command": "cargo build --release --locked",
+            "lock": "Cargo.lock of the pinned commit, checked by SHA-256 before the build",
+            "features": ["crypto_nossl", "rust_crypto"],
+            "requires_c_compiler": True,
+            "requires_cmake": True,
+            "requires_openssl_development_package": False,
+            "observed_success_toolchain": {"rustc": "1.97.1", "cargo": "1.97.1"},
+        },
     }
 
     runbook = (references / "verification-runbook.md").read_text()
@@ -3255,22 +3279,23 @@ def test_verifier_lock_provenance_and_runbook_build_contract():
     assert all(len(block.splitlines()) <= 12 for block in shell_blocks)
     parsed_blocks = [shlex.split(block, posix=True) for block in shell_blocks]
 
-    copy_command = 'cp -n references/verifier-Cargo.lock "$WORK/verifier-src/Cargo.lock"'
-    copy_argv = ["cp", "-n", "references/verifier-Cargo.lock", "$WORK/verifier-src/Cargo.lock"]
-    assert copy_argv in parsed_blocks
+    # Nothing is copied into the source tree any more.
+    assert not [argv for argv in parsed_blocks if argv[:1] == ["cp"]]
+    assert "verifier-Cargo.lock" not in runbook
     assert "cargo build --release --locked" in {block.strip() for block in shell_blocks}
-    assert "cat references/verifier-Cargo.lock > verifier-src/Cargo.lock" not in runbook
 
     head_check = runbook.index('git -C "$WORK/verifier-src" rev-parse HEAD')
-    absent_lock_check = runbook.index('test ! -e "$WORK/verifier-src/Cargo.lock"')
-    lock_copy = runbook.index(copy_command)
+    lock_present = runbook.index('test -f "$WORK/verifier-src/Cargo.lock"')
     hash_check = runbook.index("hashlib.sha256")
     locked_build = runbook.index("cargo build --release --locked")
-    assert head_check < absent_lock_check < lock_copy < hash_check < locked_build
-    assert lock_sha256 in runbook[hash_check : hash_check + 1000]
-    assert 'sys.exit(actual != "' + lock_sha256 + '")' in runbook
+    assert head_check < lock_present < hash_check < locked_build
+    assert ["test", "-f", "$WORK/verifier-src/Cargo.lock"] in parsed_blocks
+    assert 'test ! -e "$WORK/verifier-src/Cargo.lock"' not in runbook
+    assert UPSTREAM_LOCK_SHA256 in runbook[hash_check : hash_check + 1000]
+    assert 'sys.exit(actual != "' + UPSTREAM_LOCK_SHA256 + '")' in runbook
     assert "sha256sum" not in runbook
-    assert "pinned upstream omits its dependency lockfile" in runbook_words
+    assert "The pinned commit carries its own `Cargo.lock`" in runbook_words
+    assert "omits its dependency lockfile" not in runbook_words
     assert "working C compiler" in runbook_words
     assert "CMake" in runbook
     assert "aws-lc-sys" in runbook
@@ -3279,8 +3304,13 @@ def test_verifier_lock_provenance_and_runbook_build_contract():
     assert "does not require an OpenSSL development package" in runbook_words
 
     skill_words = " ".join((SCRIPT_DIR.parent / "SKILL.md").read_text().split())
-    assert "upstream intentionally omits its dependency lockfile" in skill_words
-    assert "[bundled dependency lock](references/verifier-Cargo.lock)" in skill_words
+    assert "omits its dependency lockfile" not in skill_words
+    assert "verifier-Cargo.lock" not in skill_words
+    # Plain text in SKILL.md: SkillSpector reads a code-marked file name as a
+    # bundled file, and the package ships no lock (reference_missing).
+    assert "The pinned commit carries its own Cargo.lock" in skill_words
+    assert "`Cargo.lock`" not in skill_words
+    assert UPSTREAM_LOCK_SHA256 in skill_words
 
 
 def test_every_verifier_pin_site_names_the_pinned_commit():
@@ -3300,18 +3330,33 @@ def test_every_verifier_pin_site_names_the_pinned_commit():
     )
     assert f"`{VERIFIER_COMMIT}`" in skill
     assert f"`{VERIFIER_COMMIT}`" in runbook
-    # The superseded pin survives only as the lock's recorded generation commit.
+    # The superseded pin is named only in the version notes, by its short form,
+    # never in a command.
+    for block in shell_blocks:
+        assert PREVIOUS_VERIFIER_COMMIT[:7] not in block
     for text in (skill, runbook):
-        assert LOCK_GENERATION_COMMIT[:7] not in text
-    runbook_words = " ".join(runbook.split())
-    assert "from upstream manifests that are byte-identical at the pinned commit" in runbook_words
+        assert PREVIOUS_VERIFIER_COMMIT not in text
 
     provenance_doc = (package.parents[1] / "docs" / "PROVENANCE.md").read_text()
+    compatibility_doc = (package.parents[1] / "docs" / "COMPATIBILITY.md").read_text()
+    # A pin that moved in one file and not in another builds one commit and
+    # documents another.
+    for text in (
+        skill,
+        runbook,
+        json.dumps(provenance),
+        provenance_doc,
+        compatibility_doc,
+    ):
+        assert UNRELEASED_VERIFIER_COMMIT[:7] not in text
+    assert f"`{VERIFIER_COMMIT[:7]}`" in compatibility_doc
     licence = "https://github.com/KubeTEE-AI/kubetee-attestation-verifier/blob/{}/LICENSE"
     assert licence.format(VERIFIER_COMMIT) in provenance_doc
-    assert licence.format(LOCK_GENERATION_COMMIT) not in provenance_doc
-    assert f"`{LOCK_GENERATION_COMMIT}`" in provenance_doc
-    assert "byte-identical" in provenance_doc
+    assert licence.format(PREVIOUS_VERIFIER_COMMIT) not in provenance_doc
+    assert UPSTREAM_LOCK_SHA256 in provenance_doc
+    assert "verifier-Cargo.lock" not in provenance_doc.replace(
+        "no longer ships `verifier-Cargo.lock`", ""
+    )
 
 
 def test_runbook_requires_tls_key_custody_for_the_pinned_verifier():
@@ -3345,10 +3390,11 @@ def test_runbook_requires_tls_key_custody_for_the_pinned_verifier():
     )
     assert "does not prove that no other valid certificate exists for the name" in words
     assert "- `tls-key-custody`" in runbook.splitlines()
-    assert "all fifteen checks below" in words
+    assert "all seventeen checks below" in words
+    assert "fifteen checks below" not in words
 
     skill_words = " ".join((package / "SKILL.md").read_text().split())
-    assert "require all fifteen audit checks" in skill_words
+    assert "require all seventeen audit checks" in skill_words
     assert "`tls-key-custody`" in skill_words
     assert "`--allow-kbs-tls-key`" in skill_words
 
@@ -3893,6 +3939,27 @@ def test_guard_messages_never_repeat_reference_or_report_content():
         "PASS registry-signature ed25519 synthetic",
         "PASS reference-signature ed25519 ",
         "PASS amd-chain ark->ask->vcek",
+        # The line of the 0.4.0 pin, which names no product or key.
+        "PASS amd-chain ark->ask->vcek + report-signature",
+        # A VLEK-signed report: the runbook never passes --accept-signing-key.
+        "PASS amd-chain ark->asvk->vlek + report-signature (Genoa, signing key VLEK)",
+        "PASS amd-chain ark->ask->vcek + report-signature (Siena, signing key VCEK)",
+        "PASS amd-signing-key VLEK (accepted: VCEK and VLEK)",
+        "PASS amd-signing-key VCEK (accepted: VCEK and VLEK)",
+        'PASS amd-signing-key VLEK csp_id "synthetic" (accepted: VCEK and VLEK)',
+        (
+            "PASS amd-revocation ARK-Genoa CRL number 13 thisUpdate 2026-11-24T03:56:04Z "
+            "nextUpdate 2027-01-09T01:00:00Z: ARK 020000 and ASVK 020002 not revoked"
+        ),
+        (
+            "PASS amd-revocation ARK-Genoa CRL number absent thisUpdate 2026-11-24T03:56:04Z "
+            "nextUpdate 2027-01-09T01:00:00Z: ARK 020000 and ASK 020002 not revoked"
+        ),
+        (
+            "PASS amd-revocation ARK-Genoa CRL number 13 thisUpdate 2026-11-24 "
+            "nextUpdate 2027-01-09: ARK 020000 and ASK 020002 not revoked"
+        ),
+        "PASS amd-revocation ARK-Genoa not revoked",
         "PASS snp-vmpl 1 equals the signed vmpl",
         (
             "PASS snp-guest-policy 0x30000 equals the signed guest_policy; "
@@ -4154,8 +4221,10 @@ def test_instructions_state_the_review_5_contract():
     assert "Nothing but the evidence's `keyset.not_after` bounds a capture's age" in words
     # N1: what the pin still does not check.
     for text in (words, skill):
-        assert "does not check VCEK revocation (no CRL)" in text
-        assert "VLEK" in text
+        assert "does not check VCEK revocation (no CRL)" not in text
+        assert "AMD publishes no revocation list" not in text
+        assert "does not check whether the individual VCEK that signed the report is" in text
+        assert "does not accept VLEK-signed reports" in text
 
 
 # Review 6: every AMD-signed TCB version, a per-component compare, and the
@@ -4245,3 +4314,159 @@ def test_instructions_state_the_review_6_contract():
         assert "`launch_tcb`" in words
     assert "kubetee.public-snp-state/3" in runbook
     assert "kubetee.public-snp-state/3" in skill
+
+
+# Verifier pin of 0.5.0: the AMD signing-key and revocation checks.
+
+
+def amd_report(**lines):
+    """healthy_report() with the named AMD lines replaced."""
+
+    names = {"chain": "amd-chain", "key": "amd-signing-key", "crl": "amd-revocation"}
+    wanted = {names[key]: value for key, value in lines.items()}
+    return (
+        "\n".join(
+            wanted.get(existing.split(" ", 2)[1], existing)
+            if existing.startswith("PASS ")
+            else existing
+            for existing in healthy_report().splitlines()
+        )
+        + "\n"
+    )
+
+
+def crl_line(
+    product="Genoa", this_update="2026-11-24T03:56:04Z", next_update="2027-01-09T01:00:00Z"
+):
+    return (
+        f"PASS amd-revocation ARK-{product} CRL number 13 thisUpdate {this_update} "
+        f"nextUpdate {next_update}: ARK 020000 and ASK 020002 not revoked"
+    )
+
+
+def test_the_pinned_amd_lines_are_required_checks():
+    assert {"amd-signing-key", "amd-revocation"} <= set(audit.REQUIRED_CHECKS)
+    assert len(audit.REQUIRED_CHECKS) == 17
+    assert check_absent(healthy_report()) == set(REQUIRED_CHECKS)
+
+
+@pytest.mark.parametrize("product", ["Milan", "Genoa", "Turin"])
+def test_each_amd_product_is_accepted_when_both_lines_agree(product):
+    report = amd_report(
+        chain=f"PASS amd-chain ark->ask->vcek + report-signature ({product}, signing key VCEK)",
+        crl=crl_line(product=product),
+    )
+    assert check_absent(report) == set(REQUIRED_CHECKS)
+    audit._check_amd_revocation(report, NOW)
+
+
+def test_a_crl_of_another_product_than_the_chain_is_rejected():
+    report = amd_report(crl=crl_line(product="Milan"))
+    with pytest.raises(AuditError, match="^verifier amd-revocation line is not for the product"):
+        audit._check_amd_revocation(report, NOW)
+
+
+@pytest.mark.parametrize(
+    ("this_update", "next_update"),
+    [
+        # Stale: nextUpdate is not after the helper's time (the boundary too).
+        ("2026-10-01T00:00:00Z", "2026-11-30T12:00:00Z"),
+        ("2026-10-01T00:00:00Z", "2026-11-01T00:00:00Z"),
+        # Not yet valid.
+        ("2026-11-30T12:00:01Z", "2027-01-09T01:00:00Z"),
+        # An impossible calendar date in the pinned shape.
+        ("2026-13-41T03:56:04Z", "2027-01-09T01:00:00Z"),
+    ],
+)
+def test_a_crl_window_that_does_not_contain_now_is_rejected(this_update, next_update):
+    report = amd_report(crl=crl_line(this_update=this_update, next_update=next_update))
+    # The line has the pinned shape, so coverage alone passes.
+    assert check_absent(report) == set(REQUIRED_CHECKS)
+    with pytest.raises(AuditError, match="^verifier amd-revocation CRL is not current"):
+        audit._check_amd_revocation(report, NOW)
+
+
+def test_a_backdated_now_cannot_make_a_stale_crl_current(monkeypatch):
+    # The window contains the backdated comparison time, but the list's
+    # nextUpdate has passed on the system clock: stale, whatever --now says.
+    report = amd_report(
+        crl=crl_line(this_update="2026-10-01T00:00:00Z", next_update="2026-11-01T00:00:00Z")
+    )
+    backdated = datetime(2026, 10, 15, tzinfo=timezone.utc)
+    with pytest.raises(AuditError, match="^verifier amd-revocation CRL is not current"):
+        audit._check_amd_revocation(report, backdated)
+    # The boundary: nextUpdate equal to the system clock is stale too.
+    monkeypatch.setattr(audit, "_wall_clock", lambda: datetime(2026, 11, 1, tzinfo=timezone.utc))
+    with pytest.raises(AuditError, match="^verifier amd-revocation CRL is not current"):
+        audit._check_amd_revocation(report, backdated)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+def test_cli_now_cannot_backdate_the_crl_staleness_check(tmp_path, leaf, monkeypatch, capsys):
+    write_audit_inputs(tmp_path, leaf)
+    # Every input is valid at NOW, and the list's window contains NOW.
+    window = crl_line(this_update="2026-11-24T03:56:04Z", next_update="2026-11-30T12:00:01Z")
+    (tmp_path / "verdict.txt").write_text(amd_report(crl=window), encoding="utf-8")
+    argv = ["verdict", *cli_inputs(tmp_path)]  # ends with --now NOW
+    assert main(argv) == 0
+    capsys.readouterr()
+    # A day later on the system clock the list has expired: --now NOW no longer helps.
+    monkeypatch.setattr(audit, "_wall_clock", lambda: NOW + timedelta(days=1))
+    assert main(argv) != 0
+    assert "verifier amd-revocation CRL is not current" in capsys.readouterr().err
+
+
+def test_a_crl_window_holds_at_its_first_instant():
+    report = amd_report(
+        crl=crl_line(this_update="2026-11-30T12:00:00Z", next_update="2026-11-30T12:00:01Z")
+    )
+    audit._check_amd_revocation(report, NOW)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+def test_verdict_and_accept_inputs_reject_a_stale_crl_line(tmp_path, leaf):
+    write_audit_inputs(tmp_path, leaf)
+    audit.verify_audit_inputs(**accept_paths(tmp_path), now=NOW)
+    stale = amd_report(
+        crl=crl_line(this_update="2026-10-01T00:00:00Z", next_update="2026-11-01T00:00:00Z")
+    )
+    (tmp_path / "verdict.txt").write_text(stale, encoding="utf-8")
+    with pytest.raises(AuditError, match="^verifier amd-revocation CRL is not current"):
+        audit.verify_audit_inputs(**accept_paths(tmp_path), now=NOW)
+
+
+def test_a_skipped_amd_revocation_is_rejected_by_name():
+    report = amd_report(crl="SKIP amd-revocation amd-chain-unverified")
+    with pytest.raises(AuditError, match="^unexpected SKIP for amd-revocation$"):
+        check_absent(report)
+
+
+def test_documents_describe_the_crl_request_and_the_offline_option():
+    package = SCRIPT_DIR.parent
+    runbook = (package / "references" / "verification-runbook.md").read_text()
+    words = " ".join(runbook.split())
+    skill = (package / "SKILL.md").read_text()
+    skill_words = " ".join(skill.split())
+    # Step 7 is no longer described as offline: the verifier fetches the CRL.
+    assert "## 7. Verify offline" not in runbook
+    assert "## 7. Run the verifier and require actual exit 0" in runbook
+    for text in (words, skill_words):
+        assert "https://kdsintf.amd.com/vcek/v1/<product>/crl" in text
+        assert "`--amd-crl`" in text
+    assert "- `amd-signing-key`" in runbook.splitlines()
+    assert "- `amd-revocation`" in runbook.splitlines()
+    assert f"```text\n{AMD_SIGNING_KEY_PASS}\n```" in runbook
+    assert "never add `--accept-signing-key`" in words.lower()
+    # The declared network scope names the new outbound request.
+    assert "AMD's certificate revocation list" in skill.split("---")[1]
+    assert 'version: "0.5.0"' in skill.split("---")[1]
+
+
+def test_the_wall_clock_reads_the_system_clock(monkeypatch):
+    # The autouse fixture pins _wall_clock; undo it to test the real one.
+    monkeypatch.undo()
+    import attestation_audit
+
+    reading = attestation_audit._wall_clock()
+    assert reading.tzinfo is not None
+    assert abs(reading - datetime.now(timezone.utc)) < timedelta(seconds=5)

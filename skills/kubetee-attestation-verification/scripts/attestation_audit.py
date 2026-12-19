@@ -125,6 +125,8 @@ REQUIRED_CHECKS = frozenset(
     {
         "protocol-label",
         "amd-chain",
+        "amd-signing-key",
+        "amd-revocation",
         "request-binding",
         "deployment-config",
         "reference-signature",
@@ -153,7 +155,21 @@ KNOWN_CHECK_NAMES = REQUIRED_CHECKS | {
 # binds to the captured documents (lib.rs verify). A u64 has at most 20 digits.
 _U64 = r"(0|[1-9][0-9]{0,19})"
 _SPL = r"(0|[1-9][0-9]{0,2})"
-AMD_CHAIN_PASS = "PASS amd-chain ark->ask->vcek + report-signature"
+# The AMD lines for a VCEK-signed report. The runbook never passes
+# --accept-signing-key, so the VLEK shapes (ark->asvk->vlek, "signing key
+# VLEK", an ASVK serial) are not accepted here.
+_AMD_PRODUCT = r"(Milan|Genoa|Turin)"
+_CRL_TIME = r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)"
+AMD_CHAIN_PASS_RE = re.compile(
+    rf"PASS amd-chain ark->ask->vcek \+ report-signature \({_AMD_PRODUCT}, signing key VCEK\)\Z"
+)
+AMD_SIGNING_KEY_PASS = "PASS amd-signing-key VCEK (accepted: VCEK)"
+# The CRL number is decimal when it fits a u64, else 0x and up to 20 octets.
+AMD_REVOCATION_PASS_RE = re.compile(
+    rf"PASS amd-revocation ARK-{_AMD_PRODUCT} CRL number "
+    rf"(?:{_U64}|0x[0-9a-f]{{18,40}}) thisUpdate {_CRL_TIME} nextUpdate {_CRL_TIME}: "
+    r"ARK [0-9a-f]{2,40} and ASK [0-9a-f]{2,40} not revoked\Z"
+)
 REGISTRY_SIGNATURE_PASS = "PASS registry-signature ed25519"
 REFERENCE_SIGNATURE_PASS = "PASS reference-signature ed25519"
 REGISTRY_ROLLBACK_PASS_RE = re.compile(
@@ -1155,13 +1171,15 @@ def _check_label(name: str) -> str:
 
 # Checks whose whole PASS line is pinned, as an exact line or a pattern.
 EXACT_PASS_LINES: dict[str, str] = {
-    "amd-chain": AMD_CHAIN_PASS,
+    "amd-signing-key": AMD_SIGNING_KEY_PASS,
     "reference-signature": REFERENCE_SIGNATURE_PASS,
     "registry-signature": REGISTRY_SIGNATURE_PASS,
     "snp-vmpl": VMPL_PASS,
     "tls-key-custody": TLS_KEY_CUSTODY_PASS,
 }
 PATTERN_PASS_LINES: dict[str, re.Pattern[str]] = {
+    "amd-chain": AMD_CHAIN_PASS_RE,
+    "amd-revocation": AMD_REVOCATION_PASS_RE,
     "registry-anti-rollback": REGISTRY_ROLLBACK_PASS_RE,
     "reference-anti-rollback": REFERENCE_ROLLBACK_PASS_RE,
     "snp-guest-policy": GUEST_POLICY_PASS_RE,
@@ -1321,6 +1339,44 @@ def _check_report_values(
             "verifier snp-tcb-minimum line is not the captured reported_tcb and signed minimum"
         )
     return registry_version, reference_version
+
+
+def _crl_time(text: str) -> datetime:
+    try:
+        return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError as exc:
+        raise AuditError("verifier amd-revocation CRL is not current at this time") from exc
+
+
+def _wall_clock() -> datetime:
+    """The system clock, read apart from any caller-chosen comparison time."""
+
+    return datetime.now(timezone.utc)
+
+
+def _check_amd_revocation(report: str, now: datetime) -> None:
+    """Require the CRL the verifier checked to fit the chain and this time.
+
+    The CRL is not a captured file: the verifier fetches it, checks its
+    signature against the pinned AMD root key and prints its product and
+    window. The helper requires that product to be the one the amd-chain line
+    names and the window to contain the helper's own time, so a report made
+    with a CRL that has since gone stale is not accepted. The comparison time
+    can be set with --now, so the list must also not be stale on the system
+    clock: a backdated --now cannot make an expired list current.
+    """
+
+    chain = _pass_line(report, AMD_CHAIN_PASS_RE)
+    revocation = _pass_line(report, AMD_REVOCATION_PASS_RE)
+    if revocation.group(1) != chain.group(1):
+        raise AuditError(
+            "verifier amd-revocation line is not for the product of the amd-chain line"
+        )
+    # Group 2 is the decimal CRL number (absent for the 0x form).
+    this_update = _crl_time(revocation.group(3))
+    next_update = _crl_time(revocation.group(4))
+    if not this_update <= now < next_update or next_update <= _wall_clock():
+        raise AuditError("verifier amd-revocation CRL is not current at this time")
 
 
 def _check_reference_version(reference: Any) -> int:
@@ -1989,6 +2045,7 @@ def verify_audit_inputs(
         ear_profile=ear_profile,
     )
     _check_report_keyset_digest(report, evidence)
+    _check_amd_revocation(report, now)
     registry_version, reference_version = _check_report_values(
         report, evidence, reference, registry
     )

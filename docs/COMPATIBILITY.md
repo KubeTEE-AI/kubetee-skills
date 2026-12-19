@@ -6,28 +6,35 @@ This file distinguishes source compatibility from an actually published client a
 
 | Package | Version | Runtime target | Source status | Hub publication | Client installation read-back |
 |---|---|---|---|---|---|
-| `kubetee-gateway-quickstart` | 0.1.0 | OpenAI-compatible KubeTEE client gateway | Released | On the production Skills Hub | Not performed |
-| `kubetee-gateway-quickstart` | 0.1.1 | OpenAI-compatible KubeTEE client gateway | Released | On the production Skills Hub | Not performed |
-| `kubetee-gateway-quickstart` | 0.2.0 | OpenAI-compatible KubeTEE client gateway | In development | Pending exact-digest approval | Not performed |
-| `kubetee-model-discovery` | 0.1.0 | Client-scoped LiteLLM model list | Released | On the production Skills Hub | Not performed |
-| `kubetee-model-discovery` | 0.1.1 | Client-scoped LiteLLM model list | Released | On the production Skills Hub | Not performed |
-| `kubetee-model-discovery` | 0.2.0 | Client-scoped LiteLLM model list | In development | Pending exact-digest approval | Not performed |
-| `kubetee-request-troubleshooting` | 0.1.0 | LiteLLM chat completion and streaming diagnostics | Released | On the production Skills Hub | Not performed |
-| `kubetee-request-troubleshooting` | 0.1.1 | LiteLLM chat completion and streaming diagnostics | Released | On the production Skills Hub | Not performed |
-| `kubetee-request-troubleshooting` | 0.2.0 | LiteLLM chat completion and streaming diagnostics | In development | Pending exact-digest approval | Not performed |
-| `kubetee-attestation-verification` | 0.2.0 | `kubetee.attestation.v2` and the independent KubeTEE verifier | Released | On the production Skills Hub since 2026-11-30 | Not performed |
-| `kubetee-attestation-verification` | 0.3.0 | `kubetee.attestation.v2` and the independent KubeTEE verifier | Released | On the production Skills Hub | Not performed |
-| `kubetee-attestation-verification` | 0.3.1 | `kubetee.attestation.v2` and the independent KubeTEE verifier | Released | On the production Skills Hub (catalog sha256 `6a654f758eb7a450ef59e1e245c4c66a04807ba4eadfa65565fa6ccc8a3a8b80`, source `1b7ea4f`) | Not performed |
-| `kubetee-attestation-verification` | 0.4.0 | `kubetee.attestation.v2`, the independent KubeTEE verifier and the published gateway configuration | In development | Pending exact-digest approval | Not performed |
-| `kubetee-video-generation` | 0.1.0 | OpenAI-style videos API (create, poll, download) | Released | On the production Skills Hub since 2026-12-11 | Not performed |
+| `kubetee-gateway-quickstart` | 0.1.0 | OpenAI-compatible KubeTEE client gateway | Released | Replaced on the production Skills Hub by 0.1.1 | Not performed |
+| `kubetee-gateway-quickstart` | 0.1.1 | OpenAI-compatible KubeTEE client gateway | Released | Replaced on the production Skills Hub by 0.2.0 | Not performed |
+| `kubetee-gateway-quickstart` | 0.2.0 | OpenAI-compatible KubeTEE client gateway | Released | On the production Skills Hub (catalog sha256 `ff0df5ccabd18022e4b4ad80d29ec69600bd54146b67b91c9b32bc6a0f95716f`, source `1b7ea4f`) | Not performed |
+| `kubetee-gateway-quickstart` | 0.2.1 | OpenAI-compatible KubeTEE client gateway | Release candidate 2026-12-19 (PolyForm Shield) | Pending exact-digest approval | Not performed |
+| `kubetee-model-discovery` | 0.1.0 | Client-scoped LiteLLM model list | Released | Replaced on the production Skills Hub by 0.1.1 | Not performed |
+| `kubetee-model-discovery` | 0.1.1 | Client-scoped LiteLLM model list | Released | Replaced on the production Skills Hub by 0.2.0 | Not performed |
+| `kubetee-model-discovery` | 0.2.0 | Client-scoped LiteLLM model list | Released | On the production Skills Hub (catalog sha256 `4bc86b0cf7d0f5966a5331020e4401b87549a49ae7a9f3a70664e202b094056a`, source `1b7ea4f`) | Not performed |
+| `kubetee-model-discovery` | 0.2.1 | Client-scoped LiteLLM model list | Release candidate 2026-12-19 (PolyForm Shield) | Pending exact-digest approval | Not performed |
+| `kubetee-request-troubleshooting` | 0.1.0 | LiteLLM chat completion and streaming diagnostics | Released | Replaced on the production Skills Hub by 0.1.1 | Not performed |
+| `kubetee-request-troubleshooting` | 0.1.1 | LiteLLM chat completion and streaming diagnostics | Released | Replaced on the production Skills Hub by 0.2.0 | Not performed |
+| `kubetee-request-troubleshooting` | 0.2.0 | LiteLLM chat completion and streaming diagnostics | Released | On the production Skills Hub (catalog sha256 `0d86510dfead0359a29e83e728f1192ce30f064529e8051b44644f9e6fb06f0b`, source `1b7ea4f`) | Not performed |
+| `kubetee-request-troubleshooting` | 0.2.1 | LiteLLM chat completion and streaming diagnostics | Release candidate 2026-12-19 (PolyForm Shield) | Pending exact-digest approval | Not performed |
+| `kubetee-attestation-verification` | 0.2.0 | `kubetee.attestation.v2` and the independent KubeTEE verifier | Released | Replaced on the production Skills Hub by 0.3.0 (was there since 2026-11-30) | Not performed |
+| `kubetee-attestation-verification` | 0.3.0 | `kubetee.attestation.v2` and the independent KubeTEE verifier | Released | Replaced on the production Skills Hub by 0.3.1 | Not performed |
+| `kubetee-attestation-verification` | 0.3.1 | `kubetee.attestation.v2` and the independent KubeTEE verifier | Released | Replaced on the production Skills Hub by 0.4.0 (its catalog sha256 was `6a654f758eb7a450ef59e1e245c4c66a04807ba4eadfa65565fa6ccc8a3a8b80`, source `1b7ea4f`) | Not performed |
+| `kubetee-attestation-verification` | 0.4.0 | `kubetee.attestation.v2`, the independent KubeTEE verifier and the published gateway configuration | Released | On the production Skills Hub since 2026-12-14 (catalog sha256 `b6ce46e85a6fe7b3ea811aac973915977a337deef641660426448897af6c7e32`, source `e09f3b2`) | Not performed |
+| `kubetee-attestation-verification` | 0.5.0 | `kubetee.attestation.v2`, the independent KubeTEE verifier at `ae5fdbc` (AMD revocation list) and, as an optional step, the published gateway configuration | Release candidate 2026-12-19 (PolyForm Shield) | Pending exact-digest approval | Not performed |
+| `kubetee-video-generation` | 0.1.0 | OpenAI-style videos API (create, poll, download) | Released | Replaced on the production Skills Hub by 0.1.2 (was there since 2026-12-11) | Not performed |
 | `kubetee-video-generation` | 0.1.1 | OpenAI-style videos API (create, poll, download) | Superseded by 0.1.2 | Not published; to be withdrawn | Not performed |
-| `kubetee-video-generation` | 0.1.2 | OpenAI-style videos API (create, poll, download) | In development | Pending exact-digest approval | Not performed |
-| `kubetee-image-generation` | 0.1.0 | OpenAI-style image generation and edit API | Released | On the production Skills Hub since 2026-12-11 | Not performed |
+| `kubetee-video-generation` | 0.1.2 | OpenAI-style videos API (create, poll, download) | Released | On the production Skills Hub (catalog sha256 `89ec7500b6404872764d317410cf0dfadc0af01c9b770b37a4ac0a037840d8e0`, source `1b7ea4f`) | Not performed |
+| `kubetee-video-generation` | 0.1.3 | OpenAI-style videos API (create, poll, download) | Release candidate 2026-12-19 (PolyForm Shield) | Pending exact-digest approval | Not performed |
+| `kubetee-image-generation` | 0.1.0 | OpenAI-style image generation and edit API | Released | Replaced on the production Skills Hub by 0.1.2 (was there since 2026-12-11) | Not performed |
 | `kubetee-image-generation` | 0.1.1 | OpenAI-style image generation and edit API | Superseded by 0.1.2 | Not published; to be withdrawn | Not performed |
-| `kubetee-image-generation` | 0.1.2 | OpenAI-style image generation and edit API | In development | Pending exact-digest approval | Not performed |
-| `kubetee-decisions` | 0.1.0 | Decision routes `/v1/systemone` and `/v1/decisions` | Released | On the production Skills Hub since 2026-12-11 | Not performed |
+| `kubetee-image-generation` | 0.1.2 | OpenAI-style image generation and edit API | Released | On the production Skills Hub (catalog sha256 `8e4e9bf14c1dc96c518e69f44aca7f374f9877b73d0dfa6d68dc25fe184c270f`, source `1b7ea4f`) | Not performed |
+| `kubetee-image-generation` | 0.1.3 | OpenAI-style image generation and edit API | Release candidate 2026-12-19 (PolyForm Shield) | Pending exact-digest approval | Not performed |
+| `kubetee-decisions` | 0.1.0 | Decision routes `/v1/systemone` and `/v1/decisions` | Released | Replaced on the production Skills Hub by 0.1.2 (was there since 2026-12-11) | Not performed |
 | `kubetee-decisions` | 0.1.1 | Decision routes `/v1/systemone` and `/v1/decisions` | Superseded by 0.1.2 | Not published; to be withdrawn | Not performed |
-| `kubetee-decisions` | 0.1.2 | Decision routes `/v1/systemone` and `/v1/decisions` | In development | Pending exact-digest approval | Not performed |
+| `kubetee-decisions` | 0.1.2 | Decision routes `/v1/systemone` and `/v1/decisions` | Released | On the production Skills Hub (catalog sha256 `f2ee86c1e1e366f80e48a1589f3de0d8eedbdfc409396ef7dff9a6e69530cffe`, source `1b7ea4f`) | Not performed |
+| `kubetee-decisions` | 0.1.3 | Decision routes `/v1/systemone` and `/v1/decisions` | Release candidate 2026-12-19 (PolyForm Shield) | Pending exact-digest approval | Not performed |
 
 The four published versions were put on the production Skills Hub before this
 file recorded publications, so their source commit, package SHA-256, Hub index
@@ -93,6 +100,21 @@ digests it recomputed, then the privacy settings read from that config. It
 fails closed: a missing document or any mismatch is `CONFIG NOT VERIFIED`. The
 verifier pin, the lock, the capture and the state schema are unchanged.
 
+Attestation 0.5.0 moves the verifier pin to `ae5fdbc`. The verifier now checks
+AMD's certificate revocation list for the root and intermediate keys and
+prints which AMD key signed the report, so the helper requires seventeen
+checks: `amd-signing-key` and `amd-revocation` are new, and the `amd-chain`
+line names the processor product. The verifier fetches the list from
+`kdsintf.amd.com`, the audit run's one destination outside KubeTEE (building
+the verifier also fetches its source from github.com and its crates from
+crates.io): one request, or two when AMD answers 429 and the verifier
+retries once after `Retry-After`; `--amd-crl` takes a file for a run with no network. The
+helper requires the list's validity window to contain the time it runs. Only
+VCEK-signed reports are accepted. The pinned commit has its own `Cargo.lock`,
+so the package ships none and the runbook checks the lock's SHA-256 in the
+clone. The capture and the state schema are unchanged. 0.4.0 is on the
+production Skills Hub since 2026-12-14; 0.5.0 is the next release after it.
+
 Generation and decision packages 0.1.2 (0.1.1 was not published):
 
 - Images returned beyond the requested count are not written, and
@@ -130,6 +152,41 @@ a version change:
   submitted after the user accepted an unknown cost. The client refuses that,
   as intended; the documents now say so. `--approve-unpublished-price`
   applies only to a listed video model with no single per-second price.
+
+## Release candidate of 2026-12-19: all seven skills, PolyForm Shield
+
+Owner decision of 2026-12-19: KubeTEE's own code moves to the PolyForm Shield
+License 1.0.0 (licensor KubeTEE AI LTD), and all seven skills ship in one
+release. Every package's bytes change, so each needs a version above the one
+on the Hub:
+
+| Package | On the Hub | Candidate | What changes in the package |
+|---|---|---|---|
+| `kubetee-gateway-quickstart` | 0.2.0 | 0.2.1 | Licence |
+| `kubetee-model-discovery` | 0.2.0 | 0.2.1 | Licence |
+| `kubetee-request-troubleshooting` | 0.2.0 | 0.2.1 | Licence |
+| `kubetee-video-generation` | 0.1.2 | 0.1.3 | Licence |
+| `kubetee-image-generation` | 0.1.2 | 0.1.3 | Licence |
+| `kubetee-decisions` | 0.1.2 | 0.1.3 | Licence |
+| `kubetee-attestation-verification` | 0.4.0 | 0.5.0 | Licence, verifier pin `ae5fdbc` and the items below |
+
+Licence, in every package: `license: PolyForm-Shield-1.0.0` in place of `MIT`,
+and a closing section with the licensor's `Required Notice:` line and the URL
+of the licence terms, because a package reaches clients without the
+repository's `LICENSE` file. No helper or instruction changes otherwise.
+
+Attestation 0.5.0, besides the verifier pin described above:
+
+- `--now` can no longer backdate the revocation-list check: the list's
+  `nextUpdate` must be after both the comparison time and the system clock.
+- The `config` step (step 7, added in 0.4.0) is optional. The required result
+  is the hardware audit, steps 1-6. `CONFIG NOT VERIFIED` is reported next to
+  a passed audit and does not turn it into a failed run. It usually means that
+  the running gateway release has startup arguments or policy rules this skill
+  version has not reviewed; that is not by itself evidence of a problem.
+- Wording: the gateway "runs in a TEE"; the revocation paragraph says what the
+  verifier checks for the VCEK (chain and TCB minimum) and that it does not
+  check the VCEK's own revocation.
 
 ## Client support boundaries
 

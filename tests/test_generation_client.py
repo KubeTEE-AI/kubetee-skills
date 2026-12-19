@@ -1383,6 +1383,13 @@ def test_packaged_client_is_an_exact_copy_and_the_skill_packages_reproducibly(tm
         assert archive.read("scripts/kubetee_generation.py") == canonical
 
 
+LICENCE_SECTION = (
+    "\nRequired Notice: Copyright (c) 2026 KubeTEE AI LTD (https://kubetee.ai)\n"
+    "\nThis package is licensed under the PolyForm Shield License 1.0.0:\n"
+    "<https://polyformproject.org/licenses/shield/1.0.0>.\n"
+)
+
+
 @pytest.mark.parametrize("name", SKILLS)
 def test_skill_documents_follow_the_client_package_contract(name):
     import yaml
@@ -1392,9 +1399,9 @@ def test_skill_documents_follow_the_client_package_contract(name):
 
     assert len(document.splitlines()) < 150
     assert frontmatter["name"] == name
-    assert frontmatter["license"] == "MIT"
+    assert frontmatter["license"] == "PolyForm-Shield-1.0.0"
     assert frontmatter["compatibility"]
-    assert frontmatter["metadata"] == {"author": "KubeTEE-AI", "version": "0.1.2"}
+    assert frontmatter["metadata"] == {"author": "KubeTEE-AI", "version": "0.1.3"}
     assert frontmatter["allowed-tools"] == "Read, Glob, Grep"
     assert [grant.split(":", 1)[0] for grant in frontmatter["permissions"]][:2] == [
         "environment",
@@ -1414,7 +1421,12 @@ def test_skill_documents_follow_the_client_package_contract(name):
     assert "--approved-model APPROVED_MODEL" in document
     assert "`model_source`" in document and "The client never picks one" in document
     assert "never sent with a model" in document
-    hosts = set(re.findall(r"https?://([A-Za-z0-9.-]+)", document))
+    # The closing licence section names the licensor's site and the terms'
+    # URL; neither is fetched. It must be exactly that text, and nothing
+    # before it may name another host.
+    body, _, licence = document.partition("\n## License\n")
+    assert licence == LICENCE_SECTION
+    hosts = set(re.findall(r"https?://([A-Za-z0-9.-]+)", body))
     assert hosts <= {"llm.kubetee.ai"}
     for route in ("/model/info", "/model_group/info", "/v1/v1", "/public/v1/model_hub"):
         assert route not in document
@@ -1469,6 +1481,7 @@ def test_compatibility_matrix_and_readme_list_each_new_skill(name):
     compatibility = (REPO_ROOT / "docs" / "COMPATIBILITY.md").read_text(encoding="utf-8")
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
 
+    assert f"| `{name}` | 0.1.3 |" in compatibility
     assert f"| `{name}` | 0.1.2 |" in compatibility
     assert f"| `{name}` | 0.1.1 |" in compatibility
     # The released version stays listed as what the Hub serves.

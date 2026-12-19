@@ -24,7 +24,7 @@ def frontmatter(
     name="kubetee-example",
     *,
     description="A synthetic test skill.",
-    license="MIT",
+    license="PolyForm-Shield-1.0.0",
     author="KubeTEE-AI",
     version="1.2.3",
     compatibility="Python 3.10+",
@@ -443,7 +443,9 @@ def test_description_1024_character_boundary_is_accepted(tmp_path):
 @pytest.mark.parametrize("license_value", ["Apache-2.0", "mit", ""])
 def test_only_mit_license_is_accepted(tmp_path, license_value):
     make_skill(tmp_path, metadata=frontmatter(license=license_value))
-    assert validation_errors(tmp_path)[0].endswith("license must be exactly 'MIT'")
+    assert validation_errors(tmp_path)[0].endswith(
+        "license must be exactly 'PolyForm-Shield-1.0.0'"
+    )
 
 
 @pytest.mark.parametrize(
@@ -797,7 +799,7 @@ def test_cli_reports_bad_input_without_traceback_and_packages_with_hash(tmp_path
         check=False,
     )
     assert invalid.returncode == 2
-    assert "license must be exactly 'MIT'" in invalid.stderr
+    assert "license must be exactly 'PolyForm-Shield-1.0.0'" in invalid.stderr
     assert "Traceback" not in invalid.stderr
 
     make_skill(tmp_path, "kubetee-valid", metadata=frontmatter("kubetee-valid"))
@@ -820,3 +822,22 @@ def test_cli_reports_bad_input_without_traceback_and_packages_with_hash(tmp_path
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     assert packaged.stdout.strip() == f"{archive}  {digest}"
     assert "Traceback" not in packaged.stderr
+
+
+def test_every_package_carries_the_required_notice_and_the_licence_url():
+    """PolyForm Shield: recipients get the Required Notice line and the terms' URL.
+
+    A package reaches clients without the repository LICENSE, so its SKILL.md
+    carries both.
+    """
+
+    root = Path(__file__).resolve().parents[1]
+    licence = (root / "LICENSE").read_text(encoding="utf-8")
+    notice = licence.splitlines()[0]
+    assert notice.startswith("Required Notice: ")
+    packages = sorted((root / "skills").glob("*/SKILL.md"))
+    assert len(packages) == 7
+    for document in packages:
+        lines = document.read_text(encoding="utf-8").splitlines()
+        assert notice in lines, document
+        assert "<https://polyformproject.org/licenses/shield/1.0.0>." in lines, document

@@ -1,16 +1,16 @@
 ---
 name: kubetee-attestation-verification
 description: Audit public KubeTEE AMD SEV-SNP v2 attestation evidence.
-license: MIT
+license: PolyForm-Shield-1.0.0
 metadata:
   author: KubeTEE-AI
-  version: "0.4.0"
+  version: "0.5.0"
 compatibility: Python 3.10+ on POSIX with TLS 1.3; Rust 1.88+; source-built verifier
 allowed-tools: Read, Glob, Grep
 permissions:
   - "file_read: caller-selected public evidence, verifier output, and audit state"
   - "file_write: caller-selected new capture files and accepted-state updates"
-  - "network: public KubeTEE evidence, signed references, the published gateway configuration and validated TLS"
+  - "network: public KubeTEE evidence, signed references, the published gateway configuration and validated TLS; AMD's certificate revocation list, fetched by the verifier from kdsintf.amd.com; building the verifier fetches its source from github.com and its crates from crates.io"
 ---
 
 # KubeTEE attestation verification
@@ -21,8 +21,8 @@ inference-output, or full-system
 verifier. All public inputs are unauthenticated until the source-built verifier
 checks them; the Python input guard alone is not attestation.
 
-**What is verified: the gateway, not a model.** The audit covers the
-confidential VM that serves the public KubeTEE gateway. It does not
+**What is verified: the gateway, not a model.** The audit covers the public
+KubeTEE gateway, which runs in a TEE (an AMD SEV-SNP guest). It does not
 verify an individual model, which model answered a request, or any answer.
 
 ## When to use
@@ -32,8 +32,9 @@ verify an individual model, which model answered a request, or any answer.
   verifier output to the exact captured inputs.
 - Preserve exact public capture bytes and hashes outside source control, then
   record only successful results in a persistent accepted-audit state.
-- Read the gateway's privacy settings from the configuration file it started
-  with, after checking that file's digest against the verified hardware report.
+- Optionally, read the gateway's privacy settings from the configuration file
+  it started with, after checking that file's digest against the verified
+  hardware report.
 
 Do not use for Intel TDX, NVIDIA GPU attestation, model authenticity, response
 authenticity, live service benchmarking, or gateway administration.
@@ -41,6 +42,9 @@ authenticity, live service benchmarking, or gateway administration.
 ## Prerequisites
 
 - No API key, login, admin credential, inference request, or billable call.
+- Network access for the verifier to AMD's key distribution service
+  (`https://kdsintf.amd.com/vcek/v1/<product>/crl`, TLS 1.2), which serves the
+  certificate revocation list, or that list in a file passed with `--amd-crl`.
 - POSIX Python 3.10+ using an OpenSSL runtime with TLS 1.3. Secure local
   capture/state uses anchored descriptors, NOFOLLOW, owner checks and atomic
   same-directory replacement; it is intentionally unavailable on Windows.
@@ -58,20 +62,24 @@ authenticity, live service benchmarking, or gateway administration.
 
 Verifier source:
 `https://github.com/KubeTEE-AI/kubetee-attestation-verifier` at commit
-`9f286f141c34b9c8792a64f95e591b217fa8196d`.
-The pinned upstream intentionally omits its dependency lockfile at that commit;
-this is an upstream source characteristic, not a missing package artifact. After
-verifying the exact source HEAD, copy this package's separately generated
-[bundled dependency lock](references/verifier-Cargo.lock) into the fresh source
-root without clobbering an existing lock, verify its recorded SHA-256
-independently, and only then run `cargo build --release --locked`. The commit
-pins the outer source and manifests; the separate bundled lock pins resolved
-dependency versions and checksums and makes `--locked` possible. Exact
-generation/build metadata is in
+`ae5fdbc9da2729111931e1225b03af8083f4aea9`.
+The pinned commit carries its own Cargo.lock, so the commit fixes the
+verifier source, its manifests and the resolved dependency versions and
+checksums; this package ships no lock. After verifying the exact source HEAD,
+check that the lock in the clone has SHA-256
+`8e2de357c33e41a1e0d9821aaa5e965fb77514d7185b7f778fef610458e09551`, and
+only then run `cargo build --release --locked`. The build metadata is in
 `references/verifier-build-provenance.json`. Do not pipe a remote script into a
 shell or substitute another verifier version.
 
 ## Procedure
+
+The required result is the hardware audit, steps 1-6 below (runbook
+sections 1-9): verifier exit 0,
+`VERDICT PASS` covered by `verdict`, and `ACCEPT`. Step 7 is an optional extra
+check of the gateway configuration. Its outcome is reported next to the audit
+result and never changes it: a passed audit with `CONFIG NOT VERIFIED` is
+still a passed audit.
 
 Run from this skill directory and invoke every runbook command with your shell
 tool (the tool your agent uses to run a command, whatever its name).
@@ -80,10 +88,10 @@ runbook shows `$WORK`, `$RUN`, `$STATE`, `$NONCE` or a floor, since a variable s
 one call is gone in the next.
 
 1. **Build and inspect the pinned source.** Follow runbook steps 1-2. Confirm
-   the full HEAD, install and hash-check the bundled lock without overwriting,
-   and confirm Rust, C compiler and CMake prerequisites before requiring the
-   locked build to exit 0. Never use `--no-reference-signature` or
-   `--allow-kbs-tls-key`; omitting `--signing-key` selects the verifier's
+   the full HEAD, hash-check the Cargo.lock of the clone, and confirm Rust,
+   C compiler and CMake prerequisites before requiring the locked build to
+   exit 0. Never use `--no-reference-signature`, `--allow-kbs-tls-key` or
+   `--accept-signing-key`; omitting `--signing-key` selects the verifier's
    built-in pin.
 2. **Collect before judging.** Run `collect` only into an absent or empty output
    directory. Three fixed public GETs share one 20-second total deadline.
@@ -126,7 +134,14 @@ one call is gone in the next.
    hint. Require the verifier process's actual exit code 0 in its separate
    shell tool result before any helper verdict or acceptance command. Run the
    runbook's `ear_token` check first: it prints whether `appraisal.ear_token`
-   is present, which selects the verifier command.
+   is present, which selects the verifier command. The verifier makes one
+   network request here, or two if AMD answers the first with 429 Too Many
+   Requests (it then waits the `Retry-After` time, at most 30 seconds, and
+   tries once more): it fetches AMD's certificate revocation list from
+   `https://kdsintf.amd.com/vcek/v1/<product>/crl` and checks it against the
+   AMD root key built into the verifier. The request names the processor
+   product and nothing from the capture. Pass `--amd-crl` with a list you
+   obtained beforehand to run the verifier with no network (runbook step 7).
 6. **Check and accept the same result.** Run bound-input `verdict` for a
    report-only check, then `accept` with the identical inputs after exit 0.
    Both also take the TLS leaf and the manifest that `collect` wrote, as
@@ -150,12 +165,15 @@ one call is gone in the next.
    (the leaf as `tls_leaf_sha256`) to the nonce, registry revision and
    reference version, and persists only then. It records the time `accept`
    runs, not the capture time; only the evidence's `keyset.not_after` bounds a
-   capture's age, so accept soon after collecting. `ACCEPT` prints only the
+   capture's age, so accept soon after collecting. `--now` sets the
+   comparison time for reproducing an evaluation, but it cannot make an
+   expired revocation list current: the list's `nextUpdate` must also be
+   after the system clock. `ACCEPT` prints only the
    accepted entry count and the two floors, never source evidence or a machine
    identity.
 
-7. **Read the verified gateway configuration.** After verifier exit 0 and a
-   successful `verdict`, run `config` with the same bound inputs (runbook step
+7. **Optional: read the verified gateway configuration.** After verifier
+   exit 0 and a successful `verdict`, you may run `config` with the same bound inputs (runbook step
    9b). It reruns every `verdict` check, takes HOST_DATA from the report the
    verifier's `amd-chain` check covered (never from the gateway's own
    `vm_config` summary), and fetches the InitData and config.yaml that
@@ -180,7 +198,14 @@ one call is gone in the next.
 
    Any mismatch, missing document or unreadable input prints
    `CONFIG NOT VERIFIED` and exits 2; nothing else is printed then, no digest
-   and no setting. On a verified chain it first prints the attested HOST_DATA,
+   and no setting. Report it plainly as "configuration not verified" next to
+   the audit result, which stays as steps 1-6 found it. A common cause is that
+   the gateway release running now has startup arguments or agent policy rules
+   this skill version has not reviewed; a real digest mismatch reports the
+   same. "Not verified" means this skill version could not check the
+   configuration; it is not, by itself, evidence of a problem, and it is not
+   evidence that the settings are as documented either. Do not turn it into a
+   failed run, and do not describe the privacy settings as verified. On a verified chain it first prints the attested HOST_DATA,
    the recomputed InitData SHA-384 that matches it, the pinned
    `KUBETEE_CONFIG_SHA256` and the SHA-256 recomputed from the published
    config.yaml (`CONFIG-DIGEST` lines; show these to the user), then each
@@ -190,11 +215,13 @@ one call is gone in the next.
    initdata.toml and config.yaml from a local directory instead of
    fetching them.
 
-`RESULT-COVERAGE PASS` and `ACCEPT` require all fifteen audit checks
+`RESULT-COVERAGE PASS` and `ACCEPT` require all seventeen audit checks
 (runbook step 8), one overall `VERDICT PASS`, no FAIL or unexpected/duplicate
 status, an exact allowlisted SNP CHIP_ID PASS, the exact `tls-key-custody`,
-`registry-signature`, guest-policy, VMPL, TCB and anti-rollback PASS lines, and
-the guarded SNP-only registry SKIP. A missing matching active registry record
+`registry-signature`, guest-policy, VMPL, TCB and anti-rollback PASS lines, the
+AMD lines of a VCEK-signed report (`amd-chain`, `amd-signing-key` and an
+`amd-revocation` line for the same product whose validity window contains the
+time the helper runs), and the guarded SNP-only registry SKIP. A missing matching active registry record
 is a rejection, not an unavailable-registry evidence gap. Errors repeat a check
 name only when the pinned verifier prints it; no other report or document text
 is echoed.
@@ -245,10 +272,21 @@ rejected; carry it forward as procedure step 3 says.
 Version 0.4.0 adds `config` (procedure step 7). The verifier pin, the lock,
 the capture and the state schema are unchanged.
 
+Version 0.5.0 pins verifier `ae5fdbc` and requires seventeen checks: the new
+ones are `amd-signing-key` and `amd-revocation`. The verifier now fetches
+AMD's certificate revocation list, so the verifier step makes a network
+request (one, or two after a 429 from AMD) unless `--amd-crl` is passed. The pinned commit has its own
+Cargo.lock and the package ships none. The capture and the state schema are
+unchanged. The pinned verifier also has a `verify-backend` command, for the
+Intel TDX evidence a backend returns with a request. This skill does not run
+it: every step and the verdict here are about the gateway.
+
 ## What a complete PASS does and does not prove
 
 At the pinned source's documented scope, PASS covers the AMD certificate chain
-and report signature; v2 quote binding of caller nonce, measurement,
+and report signature, by a VCEK; AMD's certificate revocation list for that
+chain, signed by the AMD root key built into the verifier and current, which
+lists neither the root nor the intermediate key; v2 quote binding of caller nonce, measurement,
 InitData/deployment configuration and keyset; signed SNP measurement/reference
 and registry history, each with a verified Ed25519 signature and a version at
 or above the saved floor; an active reference already valid at verification
@@ -297,9 +335,13 @@ documents are fetched over validated HTTPS; their integrity comes from the
 digests checked against the report, not from the transport.
 
 It does not attest TDX controls, TDX/GPU/PCK/PIID identity, backend execution,
-model weights, a particular prompt/completion, or future connections. At this
-pin it does not check VCEK revocation (no CRL), does not support VLEK-signed
-reports, does not compare `family_id`, `image_id`, `guest_svn` or
+model weights, a particular prompt/completion, or future connections. The
+revocation check covers AMD's root and intermediate keys only: the verifier
+does not check whether the individual VCEK that signed the report is revoked.
+What it checks for the VCEK is that its certificate chains to those keys and
+that the reported TCB meets the signed minimum. This skill does not accept
+VLEK-signed reports. At
+this pin the verifier does not compare `family_id`, `image_id`, `guest_svn` or
 `platform_info` (SMT, TSME and the other platform flags), and refuses
 rather than judges a report with an FMC TCB component, for which the
 reference has no minimum. Public
@@ -327,3 +369,10 @@ manifests, reports, measurements, CHIP_ID values, or live fixtures.
   establish live service behavior. Cryptographic authentication remains the
   pinned verifier's responsibility; a structural PASS checks input shape and
   is not a signature check or an attestation badge.
+
+## License
+
+Required Notice: Copyright (c) 2026 KubeTEE AI LTD (https://kubetee.ai)
+
+This package is licensed under the PolyForm Shield License 1.0.0:
+<https://polyformproject.org/licenses/shield/1.0.0>.
