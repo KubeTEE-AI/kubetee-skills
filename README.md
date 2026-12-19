@@ -51,4 +51,4 @@ The validation/package CLI requires Python 3.10+ and PyYAML 6+. Tests additional
 - Package-format specification: https://agentskills.io/
 - Security reports: https://github.com/KubeTEE-AI/kubetee-skills/security/advisories/new
 
-Licensed under the [MIT License](LICENSE).
+Copyright (c) 2026 KubeTEE AI LTD. Source-available under the [PolyForm Shield License 1.0.0](LICENSE) from 2026-12-19: any purpose is permitted except providing a product that competes with it, as the licence defines. Skill versions published before that date remain under the MIT License. It is not an open-source licence.

@@ -1,7 +1,7 @@
 ---
 name: kubetee-gateway-quickstart
 description: Check gateway access and run an explicit synthetic inference probe.
-license: MIT
+license: PolyForm-Shield-1.0.0
 compatibility: Python 3.10+ with TLS 1.3; KubeTEE OpenAI-compatible client gateway
 metadata:
   author: KubeTEE-AI

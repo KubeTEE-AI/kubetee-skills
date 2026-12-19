@@ -423,8 +423,8 @@ def _validate_frontmatter(frontmatter: dict, skill_dir: Path, root: Path) -> lis
     elif len(description) > 1024:
         errors.append(f"{label}: description must be at most 1024 characters")
 
-    if frontmatter.get("license") != "MIT":
-        errors.append(f"{label}: license must be exactly 'MIT'")
+    if frontmatter.get("license") != "PolyForm-Shield-1.0.0":
+        errors.append(f"{label}: license must be exactly 'PolyForm-Shield-1.0.0'")
 
     metadata = frontmatter.get("metadata")
     if not isinstance(metadata, dict):

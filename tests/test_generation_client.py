@@ -1392,7 +1392,7 @@ def test_skill_documents_follow_the_client_package_contract(name):
 
     assert len(document.splitlines()) < 150
     assert frontmatter["name"] == name
-    assert frontmatter["license"] == "MIT"
+    assert frontmatter["license"] == "PolyForm-Shield-1.0.0"
     assert frontmatter["compatibility"]
     assert frontmatter["metadata"] == {"author": "KubeTEE-AI", "version": "0.1.2"}
     assert frontmatter["allowed-tools"] == "Read, Glob, Grep"

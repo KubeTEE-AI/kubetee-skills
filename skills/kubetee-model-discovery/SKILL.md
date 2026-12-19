@@ -1,7 +1,7 @@
 ---
 name: kubetee-model-discovery
 description: Discover and select currently served models for one client key.
-license: MIT
+license: PolyForm-Shield-1.0.0
 compatibility: Python 3.10+ with TLS 1.3; KubeTEE OpenAI-compatible client gateway
 metadata:
   author: KubeTEE-AI

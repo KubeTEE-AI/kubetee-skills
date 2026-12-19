@@ -1,7 +1,7 @@
 ---
 name: kubetee-image-generation
 description: Generate or edit images through the KubeTEE gateway and save the decoded files.
-license: MIT
+license: PolyForm-Shield-1.0.0
 compatibility: Python 3.10+ with TLS 1.3; KubeTEE OpenAI-compatible client gateway
 metadata:
   author: KubeTEE-AI
