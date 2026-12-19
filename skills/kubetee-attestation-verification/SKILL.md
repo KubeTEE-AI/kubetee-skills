@@ -32,8 +32,9 @@ verify an individual model, which model answered a request, or any answer.
   verifier output to the exact captured inputs.
 - Preserve exact public capture bytes and hashes outside source control, then
   record only successful results in a persistent accepted-audit state.
-- Read the gateway's privacy settings from the configuration file it started
-  with, after checking that file's digest against the verified hardware report.
+- Optionally, read the gateway's privacy settings from the configuration file
+  it started with, after checking that file's digest against the verified
+  hardware report.
 
 Do not use for Intel TDX, NVIDIA GPU attestation, model authenticity, response
 authenticity, live service benchmarking, or gateway administration.
@@ -72,6 +73,12 @@ only then run `cargo build --release --locked`. The build metadata is in
 shell or substitute another verifier version.
 
 ## Procedure
+
+The required result is the hardware audit, steps 1-6: verifier exit 0,
+`VERDICT PASS` covered by `verdict`, and `ACCEPT`. Step 7 is an optional extra
+check of the gateway configuration. Its outcome is reported next to the audit
+result and never changes it: a passed audit with `CONFIG NOT VERIFIED` is
+still a passed audit.
 
 Run from this skill directory and invoke every runbook command with your shell
 tool (the tool your agent uses to run a command, whatever its name).
@@ -164,8 +171,8 @@ one call is gone in the next.
    accepted entry count and the two floors, never source evidence or a machine
    identity.
 
-7. **Read the verified gateway configuration.** After verifier exit 0 and a
-   successful `verdict`, run `config` with the same bound inputs (runbook step
+7. **Optional: read the verified gateway configuration.** After verifier
+   exit 0 and a successful `verdict`, you may run `config` with the same bound inputs (runbook step
    9b). It reruns every `verdict` check, takes HOST_DATA from the report the
    verifier's `amd-chain` check covered (never from the gateway's own
    `vm_config` summary), and fetches the InitData and config.yaml that
@@ -190,7 +197,14 @@ one call is gone in the next.
 
    Any mismatch, missing document or unreadable input prints
    `CONFIG NOT VERIFIED` and exits 2; nothing else is printed then, no digest
-   and no setting. On a verified chain it first prints the attested HOST_DATA,
+   and no setting. Report it plainly as "configuration not verified" next to
+   the audit result, which stays as steps 1-6 found it. The usual cause is that
+   the gateway release running now has startup arguments or agent policy rules
+   this skill version has not reviewed, which happens with most gateway
+   releases. "Not verified" means this skill version could not check the
+   configuration; it is not, by itself, evidence of a problem, and it is not
+   evidence that the settings are as documented either. Do not turn it into a
+   failed run, and do not describe the privacy settings as verified. On a verified chain it first prints the attested HOST_DATA,
    the recomputed InitData SHA-384 that matches it, the pinned
    `KUBETEE_CONFIG_SHA256` and the SHA-256 recomputed from the published
    config.yaml (`CONFIG-DIGEST` lines; show these to the user), then each

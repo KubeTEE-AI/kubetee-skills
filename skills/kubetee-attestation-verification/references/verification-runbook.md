@@ -731,10 +731,13 @@ has no minimum for TCB components other than the four above;
 Do not commit live captures, reports, JWKS pins, measurements, identifiers or
 state.
 
-## 9b. Read the verified gateway configuration
+## 9b. Optional: read the verified gateway configuration
 
-Only after verifier exit 0 (Gate 1) and a successful `verdict`, with the same
-inputs (append the same EAR arguments when EAR is present):
+This step is optional. The audit's result is steps 7-9 (verifier exit 0,
+`verdict` and `accept`); this step adds a configuration check next to it and
+never changes it. Run it only after verifier exit 0 (Gate 1) and a successful
+`verdict`, with the same inputs (append the same EAR arguments when EAR is
+present):
 
 ```sh
 python3 scripts/attestation_audit.py config \
@@ -825,7 +828,12 @@ verified and a setting differs, is absent, or is in a form the reader does not
 read (`PRIVACY DIFFERS` names it; tell the user); 2, `CONFIG NOT VERIFIED`:
 the chain failed, a document is missing (for example a release whose
 configuration was never published) or an input is unreadable. Exit 2 is never
-a pass, and no privacy setting is printed with it.
+a configuration pass, and no privacy setting is printed with it. It does not
+turn a passed audit into a failed one: report the audit as passed and the
+configuration as not verified. Most often it means the running gateway release
+has a startup argv or policy rules this skill version has not reviewed (next
+paragraph); that is not, by itself, evidence of a problem, and not evidence
+that the settings are as documented either.
 
 Why reviewed digests: whether the pinned `KUBETEE_CONFIG_SHA256` is enforced
 depends on what the startup argv and the policy rules do, which no

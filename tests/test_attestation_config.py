@@ -830,3 +830,17 @@ def test_a_key_line_inside_a_multiline_node_is_never_reported_as_documented(text
         line.startswith("PRIVACY DIFFERS litellm_settings.turn_off_message_logging")
         for line in lines
     )
+
+
+def test_the_config_step_is_optional_and_never_fails_a_passed_audit():
+    package = SCRIPT_DIR.parent
+    skill = " ".join((package / "SKILL.md").read_text(encoding="utf-8").split())
+    runbook = " ".join(
+        (package / "references" / "verification-runbook.md").read_text(encoding="utf-8").split()
+    )
+    assert "The required result is the hardware audit, steps 1-6" in skill
+    assert "a passed audit with `CONFIG NOT VERIFIED` is still a passed audit" in skill
+    assert "7. **Optional: read the verified gateway configuration.**" in skill
+    assert "it is not, by itself, evidence of a problem" in skill
+    assert "## 9b. Optional: read the verified gateway configuration" in runbook
+    assert "It does not turn a passed audit into a failed one" in runbook
