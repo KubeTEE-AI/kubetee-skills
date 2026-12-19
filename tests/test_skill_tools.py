@@ -24,7 +24,7 @@ def frontmatter(
     name="kubetee-example",
     *,
     description="A synthetic test skill.",
-    license="MIT",
+    license="PolyForm-Shield-1.0.0",
     author="KubeTEE-AI",
     version="1.2.3",
     compatibility="Python 3.10+",
@@ -443,7 +443,9 @@ def test_description_1024_character_boundary_is_accepted(tmp_path):
 @pytest.mark.parametrize("license_value", ["Apache-2.0", "mit", ""])
 def test_only_mit_license_is_accepted(tmp_path, license_value):
     make_skill(tmp_path, metadata=frontmatter(license=license_value))
-    assert validation_errors(tmp_path)[0].endswith("license must be exactly 'MIT'")
+    assert validation_errors(tmp_path)[0].endswith(
+        "license must be exactly 'PolyForm-Shield-1.0.0'"
+    )
 
 
 @pytest.mark.parametrize(
@@ -797,7 +799,7 @@ def test_cli_reports_bad_input_without_traceback_and_packages_with_hash(tmp_path
         check=False,
     )
     assert invalid.returncode == 2
-    assert "license must be exactly 'MIT'" in invalid.stderr
+    assert "license must be exactly 'PolyForm-Shield-1.0.0'" in invalid.stderr
     assert "Traceback" not in invalid.stderr
 
     make_skill(tmp_path, "kubetee-valid", metadata=frontmatter("kubetee-valid"))

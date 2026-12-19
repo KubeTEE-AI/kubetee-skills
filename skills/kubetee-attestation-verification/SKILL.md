@@ -1,7 +1,7 @@
 ---
 name: kubetee-attestation-verification
 description: Audit public KubeTEE AMD SEV-SNP v2 attestation evidence.
-license: MIT
+license: PolyForm-Shield-1.0.0
 metadata:
   author: KubeTEE-AI
   version: "0.5.0"

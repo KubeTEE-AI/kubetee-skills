@@ -2,7 +2,7 @@
 
 ## Project ownership
 
-The package sources in this repository are authored for KubeTEE-AI and distributed under the repository's MIT License unless a file or package manifest states otherwise. Source changes and Hub publications are tracked separately. A repository release or tag does not by itself establish Hub publication.
+The package sources in this repository are authored for KubeTEE-AI and distributed under the repository's licence (PolyForm Shield License 1.0.0 from 2026-12-19; MIT for versions published before) unless a file or package manifest states otherwise. Source changes and Hub publications are tracked separately. A repository release or tag does not by itself establish Hub publication.
 
 ## External reference, not current upstream dependency
 

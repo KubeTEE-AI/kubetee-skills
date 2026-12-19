@@ -1,7 +1,7 @@
 ---
 name: kubetee-request-troubleshooting
 description: Diagnose client gateway failures without retries or credential leaks.
-license: MIT
+license: PolyForm-Shield-1.0.0
 compatibility: Python 3.10+ with TLS 1.3; KubeTEE OpenAI-compatible client gateway
 metadata:
   author: KubeTEE-AI

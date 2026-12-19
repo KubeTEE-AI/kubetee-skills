@@ -1,7 +1,7 @@
 ---
 name: kubetee-video-generation
 description: Generate video from text or reference images through the KubeTEE gateway, cost approved first.
-license: MIT
+license: PolyForm-Shield-1.0.0
 compatibility: Python 3.10+ with TLS 1.3; KubeTEE OpenAI-compatible client gateway
 metadata:
   author: KubeTEE-AI
