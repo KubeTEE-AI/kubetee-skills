@@ -5,7 +5,7 @@ license: PolyForm-Shield-1.0.0
 compatibility: Python 3.10+ with TLS 1.3; KubeTEE OpenAI-compatible client gateway
 metadata:
   author: KubeTEE-AI
-  version: "0.1.3"
+  version: "0.1.4"
 allowed-tools: Read, Glob, Grep
 permissions:
   - "environment: KUBETEE_API_KEY and KUBETEE_BASE_URL"
@@ -16,7 +16,7 @@ permissions:
 
 # KubeTEE Image Generation
 
-Generate or edit images through `https://llm.kubetee.ai/v1`, using the OpenAI-style images API. This skill names no model: the client reads the public price list and uses the one public image model listed there, so the model can change without a change to this skill. The packaged standard-library client sends one explicitly approved request, decodes the images to files, and never resubmits.
+Generate or edit images through `https://llm.kubetee.ai/v1`, using the OpenAI-style images API. This skill names no model: the client reads the public price list, so the models can change without a change to this skill. When the list has one public image model the client uses it; when it has several, the user chooses. The packaged standard-library client sends one explicitly approved request, decodes the images to files, and never resubmits.
 
 The bundled client is the same file in the video, image and decision skills, which is why every one of them declares the same file permissions. This skill uses only its `price`, `image-generate` and `image-edit` commands: it reads the input images you name and writes new image files in the directory you name.
 
@@ -35,7 +35,7 @@ Images are billed per image. Read the current model and price before any request
 python3 scripts/kubetee_generation.py price --kind image
 ```
 
-The model and the price are read from `https://llm.kubetee.ai/gamma/pricing.json` at that moment, in one request. `model` is the ID that would be used and `model_source` says why: `catalog` when it is the only public model of this kind in the list, `argument` when it was given with `--model`. If the list has no such model the command fails and names the list; if it has several, the command lists them and stops: ask the user which one and pass it with `--model ID`. The client never picks one. Tell the user the `model` and `usd_per_image` times the number of images, and get an explicit yes. Never quote a price or a model from memory, from this file, or from an earlier run. If `listed` is false, the list at `https://llm.kubetee.ai/gamma/pricing.json` gives no price for this model and the client refuses a billable request for it: tell the user, and use a model that list prices. If `listed` is true and `usd_per_image` is null, say that no single per-image price is published, show `prices` as returned, and do not guess.
+The model and the price are read from `https://llm.kubetee.ai/gamma/pricing.json` at that moment, in one request. `model` is the ID that would be used and `model_source` says why: `catalog` when it is the only public model of this kind in the list, `argument` when it was given with `--model`. If the list has no such model the command fails and names the list; if it has several, the command lists them and stops: ask the user which one, then run the price command again with `--model ID` to read that model's price. The client never picks one. Tell the user the `model` and `usd_per_image` times the number of images, and get an explicit yes. Never quote a price or a model from memory, from this file, or from an earlier run. If `listed` is false, the list at `https://llm.kubetee.ai/gamma/pricing.json` gives no price for this model and the client refuses a billable request for it: tell the user, and use a model that list prices. If `listed` is true and `usd_per_image` is null, say that no single per-image price is published, show `prices` as returned, and do not guess.
 
 ## Procedure
 
@@ -49,7 +49,7 @@ Run commands from this skill directory. Each command prints one compact JSON obj
      --prompt "A lighthouse at dusk, watercolor" --output-dir OUTPUT_DIR
    ```
 
-   `APPROVED_MODEL` is the `model` the price step printed and the user said yes to. The client reads the list again, once, before sending, and refuses to send when the model it would use is not the approved one: a billable request is never sent with a model the user was not shown. With `--model ID` (the user's own choice) `--approved-model` is not needed; a model the list names under another kind is refused, and so is a billable request for a model the list gives no price for. The output repeats `model` and `model_source`.
+   `APPROVED_MODEL` is the `model` the price step printed and the user said yes to. The client reads the list again, once, before sending, and refuses to send when the model it would use is not the approved one: a billable request is never sent with a model the user was not shown. When the price step listed several models, pass the user's choice as `--model ID` in place of `--approved-model` in the `image-generate` and `image-edit` commands too: without it the client stops and sends nothing. With `--model ID` `--approved-model` is not needed; a model the list names under another kind is refused, and so is a billable request for a model the list gives no price for. The output repeats `model` and `model_source`.
 
    The request is `POST /v1/images/generations` with JSON `model`, `prompt` and `n`. Optional: `--count N` (billed per image) and `--size WIDTHxHEIGHT`. Which sizes are accepted is the gateway's and the model's limit, not this client's.
 

@@ -72,6 +72,20 @@ Run from this skill directory:
 - The `model` field of the response stays `kubetee/auto-tee`. The response header `x-litellm-complexity-router-tier` names the tier that was chosen, and the page above says which model serves each tier. The packaged helper does not print this header; read it in the client that sends your requests.
 - Streaming, tool calls and the request header `X-KubeTEE-Proof: 1` work through it.
 
+## What an ID and its mode tell you
+
+- An ID that ends in `-tee` names a model that runs in a TEE. For any other ID, do not say that it does, and tell the user before they choose it for private content.
+- <https://kubetee.ai/models> describes models and says when one is temporarily unavailable; it does not list every ID. The lists this client prints do not show availability.
+- `mode`, from `--details` or `catalog`, says which request a model takes. The `complete` and `stream` commands of this skill are chat requests: use them only with `chat`.
+
+| `mode` | Request |
+|---|---|
+| `chat` | `POST /v1/chat/completions` |
+| `embedding` | `POST /v1/embeddings`. Where the page above says so, the `dimensions` parameter asks for shorter vectors. |
+| `decisions` | `POST /v1/decisions` or `POST /v1/systemone`, never a chat request: use the `kubetee-decisions` skill. |
+| `image_generation` | Use the `kubetee-image-generation` skill. |
+| `video_generation` | Use the `kubetee-video-generation` skill. |
+
 ## Interpreting results
 
 - `http_status: 200` and `model_ids` establish discovery for the supplied client key at that moment only.

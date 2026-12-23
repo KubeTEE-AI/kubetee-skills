@@ -5,7 +5,7 @@ license: PolyForm-Shield-1.0.0
 compatibility: Python 3.10+ with TLS 1.3; KubeTEE OpenAI-compatible client gateway
 metadata:
   author: KubeTEE-AI
-  version: "0.1.3"
+  version: "0.1.4"
 allowed-tools: Read, Glob, Grep
 permissions:
   - "environment: KUBETEE_API_KEY and KUBETEE_BASE_URL"
@@ -16,7 +16,7 @@ permissions:
 
 # KubeTEE Decisions
 
-Ask a decision model structured questions about a text through `https://llm.kubetee.ai/v1`. This skill names no model: the client reads the public price list and uses the one public decision model listed there, so the model can change without a change to this skill. It answers with probabilities, not prose: yes/no, one of several choices, or a score on a scale. The packaged standard-library client sends one explicitly approved request and never resubmits.
+Ask a decision model structured questions about a text through `https://llm.kubetee.ai/v1`. This skill names no model: the client reads the public price list, so the models can change without a change to this skill. When the list has one public decision model the client uses it; when it has several, the user chooses. It answers with probabilities, not prose: yes/no, one of several choices, or a score on a scale. The packaged standard-library client sends one explicitly approved request and never resubmits.
 
 This client sends text only. Images, audio, video and bounding-box questions are refused; the client rejects them before any request.
 
@@ -36,7 +36,7 @@ Read the current model and price before any request; this sends no key:
 python3 scripts/kubetee_generation.py price --kind decision
 ```
 
-The model and the price are read from `https://llm.kubetee.ai/gamma/pricing.json` at that moment, in one request. `model` is the ID that would be used and `model_source` says why: `catalog` when it is the only public model of this kind in the list, `argument` when it was given with `--model`. If the list has no such model the command fails and names the list; if it has several, the command lists them and stops: ask the user which one and pass it with `--model ID`. The client never picks one. Tell the user the `model`, the price and that the charge grows with the length of the text, then get an explicit yes. Never quote a price or a model from memory, from this file, or from an earlier run. If `listed` is false, the list at `https://llm.kubetee.ai/gamma/pricing.json` gives no price for this model and the client refuses a billable request for it: tell the user, and use a model that list prices. Never guess a price.
+The model and the price are read from `https://llm.kubetee.ai/gamma/pricing.json` at that moment, in one request. `model` is the ID that would be used and `model_source` says why: `catalog` when it is the only public model of this kind in the list, `argument` when it was given with `--model`. If the list has no such model the command fails and names the list; if it has several, the command lists them and stops: ask the user which one, then run the price command again with `--model ID` to read that model's price. The client never picks one. A listed model can be temporarily unavailable; the `kubetee-model-discovery` skill names the page that says so. Tell the user the `model`, the price and that the charge grows with the length of the text, then get an explicit yes. Never quote a price or a model from memory, from this file, or from an earlier run. If `listed` is false, the list at `https://llm.kubetee.ai/gamma/pricing.json` gives no price for this model and the client refuses a billable request for it: tell the user, and use a model that list prices. Never guess a price.
 
 ## Write the request
 
@@ -84,7 +84,7 @@ python3 scripts/kubetee_generation.py decide --approve-billable \
   --approved-model APPROVED_MODEL --route systemone --request-file REQUEST_JSON
 ```
 
-`APPROVED_MODEL` is the `model` the price step printed and the user said yes to. The client reads the list again, once, before sending, and refuses to send when the model it would use is not the approved one: a billable request is never sent with a model the user was not shown. With `--model ID` (the user's own choice) `--approved-model` is not needed; a model the list names under another kind is refused, and so is a billable request for a model the list gives no price for. The output repeats `model` and `model_source`. A `model` written in the request file counts as the user's own choice.
+`APPROVED_MODEL` is the `model` the price step printed and the user said yes to. The client reads the list again, once, before sending, and refuses to send when the model it would use is not the approved one: a billable request is never sent with a model the user was not shown. When the price step listed several models, pass the user's choice as `--model ID` in place of `--approved-model` in the `decide` command too: without it the client stops and sends nothing. With `--model ID` `--approved-model` is not needed; a model the list names under another kind is refused, and so is a billable request for a model the list gives no price for. The output repeats `model` and `model_source`. A `model` written in the request file counts as the user's own choice.
 
 Use `--route decisions` for the second shape. The command prints one compact JSON object.
 

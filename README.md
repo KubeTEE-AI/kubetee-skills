@@ -1,6 +1,6 @@
 # KubeTEE Skills
 
-Original, client-facing Agent Skills for using KubeTEE confidential inference services. This repository supplies package sources and reproducible validation, not authority to run arbitrary code or access gateway administration.
+Original, client-facing Agent Skills for using KubeTEE inference services. A model whose name ends in `-tee` runs in a TEE; no such claim is made for the others. This repository supplies package sources and reproducible validation, not authority to run arbitrary code or access gateway administration.
 
 ## Initial workflows
 
