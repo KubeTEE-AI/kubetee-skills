@@ -14,6 +14,7 @@ This file distinguishes source compatibility from an actually published client a
 | `kubetee-model-discovery` | 0.1.1 | Client-scoped LiteLLM model list | Released | Replaced on the production Skills Hub by 0.2.0 | Not performed |
 | `kubetee-model-discovery` | 0.2.0 | Client-scoped LiteLLM model list | Released | On the production Skills Hub (catalog sha256 `4bc86b0cf7d0f5966a5331020e4401b87549a49ae7a9f3a70664e202b094056a`, source `1b7ea4f`) | Not performed |
 | `kubetee-model-discovery` | 0.2.1 | Client-scoped LiteLLM model list | Release candidate 2026-12-19 (PolyForm Shield) | Pending exact-digest approval | Not performed |
+| `kubetee-model-discovery` | 0.2.2 | Client-scoped LiteLLM model list | Source only (auto routing) | Not submitted | Not performed |
 | `kubetee-request-troubleshooting` | 0.1.0 | LiteLLM chat completion and streaming diagnostics | Released | Replaced on the production Skills Hub by 0.1.1 | Not performed |
 | `kubetee-request-troubleshooting` | 0.1.1 | LiteLLM chat completion and streaming diagnostics | Released | Replaced on the production Skills Hub by 0.2.0 | Not performed |
 | `kubetee-request-troubleshooting` | 0.2.0 | LiteLLM chat completion and streaming diagnostics | Released | On the production Skills Hub (catalog sha256 `0d86510dfead0359a29e83e728f1192ce30f064529e8051b44644f9e6fb06f0b`, source `1b7ea4f`) | Not performed |
@@ -135,7 +136,8 @@ chooses with `--model`. A billable command needs `--approved-model` with the
 ID the price step printed, or the user's own `--model`, so a request is never
 sent with a model the user was not shown. A gateway model rename therefore
 needs no new package. No package, and neither shared client, names a model, a
-vendor or a product; a test enforces it.
+vendor or a product; a test enforces it. (Since model discovery 0.2.2 the
+test allows one name in one document: see below.)
 
 A live test of the unreleased versions found two more defects, fixed without
 a version change:
@@ -187,6 +189,20 @@ Attestation 0.5.0, besides the verifier pin described above:
 - Wording: the gateway "runs in a TEE"; the revocation paragraph says what the
   verifier checks for the VCEK (chain and TCB minimum) and that it does not
   check the VCEK's own revocation.
+
+## Model discovery 0.2.2: auto routing
+
+Instructions only; the helper is unchanged. The document describes
+`kubetee/auto-tee`, the gateway's auto-routing name, as an option for a user who
+does not want to pick a model: offered only when the key's own list has it,
+charged at the price of the model that answers, with the chosen tier in the
+response header `x-litellm-complexity-router-tier`.
+
+The rule that no package names a model, a vendor or a product stays. The test
+allows this one name, in this one document, because it is the gateway's own
+name and not a model. The models behind it are not named in the package: it
+points to <https://kubetee.ai/models>, so a change of that set needs no new
+package.
 
 ## Client support boundaries
 

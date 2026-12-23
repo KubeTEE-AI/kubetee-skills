@@ -5,7 +5,7 @@ license: PolyForm-Shield-1.0.0
 compatibility: Python 3.10+ with TLS 1.3; KubeTEE OpenAI-compatible client gateway
 metadata:
   author: KubeTEE-AI
-  version: "0.2.1"
+  version: "0.2.2"
 allowed-tools: Read, Glob, Grep
 permissions:
   - "environment: KUBETEE_API_KEY and KUBETEE_BASE_URL"
@@ -62,6 +62,15 @@ Run from this skill directory:
    ```
 
    Do not make this step an automatic part of discovery.
+
+## When the user does not want to pick a model
+
+`kubetee/auto-tee` is auto routing: one model name that picks a model for each prompt. The gateway, which runs in a TEE, classifies the prompt and sends it to one of a small set of KubeTEE models, each running in a TEE. The current set is on <https://kubetee.ai/models>.
+
+- Offer it as one option, only when `model_ids` lists it, and use it only when the user selects it. It is not a default, and not a fallback for a missing ID.
+- It has no price of its own, so `--details` prints `null` prices for it. It is not free: each request is charged at the price of the model that answers, which is known only after the answer. Say this before the user approves a billable request.
+- The `model` field of the response stays `kubetee/auto-tee`. The response header `x-litellm-complexity-router-tier` names the tier that was chosen, and the page above says which model serves each tier. The packaged helper does not print this header; read it in the client that sends your requests.
+- Streaming, tool calls and the request header `X-KubeTEE-Proof: 1` work through it.
 
 ## Interpreting results
 
