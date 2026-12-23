@@ -20,6 +20,11 @@ BASE = "https://llm.kubetee.ai/v1"
 PRICING = "https://llm.kubetee.ai/gamma/pricing.json"
 VIDEOS = f"{BASE}/videos"
 SKILLS = ("kubetee-video-generation", "kubetee-image-generation", "kubetee-decisions")
+GENERATION_VERSIONS = {
+    "kubetee-video-generation": "0.1.3",
+    "kubetee-image-generation": "0.1.4",
+    "kubetee-decisions": "0.1.4",
+}
 # Made-up model IDs: the client carries none, it reads them from the price list.
 VIDEO_ID = "acme/video-one"
 IMAGE_ID = "acme/image-one"
@@ -1406,7 +1411,8 @@ def test_skill_documents_follow_the_client_package_contract(name):
     assert frontmatter["name"] == name
     assert frontmatter["license"] == "PolyForm-Shield-1.0.0"
     assert frontmatter["compatibility"]
-    assert frontmatter["metadata"] == {"author": "KubeTEE-AI", "version": "0.1.3"}
+    version = GENERATION_VERSIONS[name]
+    assert frontmatter["metadata"] == {"author": "KubeTEE-AI", "version": version}
     assert frontmatter["allowed-tools"] == "Read, Glob, Grep"
     assert [grant.split(":", 1)[0] for grant in frontmatter["permissions"]][:2] == [
         "environment",
@@ -1486,6 +1492,7 @@ def test_compatibility_matrix_and_readme_list_each_new_skill(name):
     compatibility = (REPO_ROOT / "docs" / "COMPATIBILITY.md").read_text(encoding="utf-8")
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
 
+    assert f"| `{name}` | {GENERATION_VERSIONS[name]} |" in compatibility
     assert f"| `{name}` | 0.1.3 |" in compatibility
     assert f"| `{name}` | 0.1.2 |" in compatibility
     assert f"| `{name}` | 0.1.1 |" in compatibility
@@ -1564,10 +1571,39 @@ def test_model_discovery_offers_auto_routing_as_a_choice_never_as_a_default():
     assert "`X-KubeTEE-Proof: 1`" in section
 
 
+def test_model_discovery_ties_the_tee_statement_to_the_id_and_the_mode_to_a_route():
+    document = (REPO_ROOT / AUTO_ROUTING_DOCUMENT).read_text(encoding="utf-8")
+    section = document.split("## What an ID and its mode tell you", 1)[1]
+    section = " ".join(section.split("\n## ", 1)[0].split())
+
+    assert "An ID that ends in `-tee` names a model that runs in a TEE" in section
+    assert "For any other ID, do not say that it does" in section
+    for mode, route in (
+        ("chat", "/v1/chat/completions"),
+        ("embedding", "/v1/embeddings"),
+        ("decisions", "/v1/decisions"),
+    ):
+        assert f"| `{mode}` | `POST {route}`" in section
+    assert "never a chat request" in section and "`dimensions`" in section
+    for skill in SKILLS:
+        assert f"`{skill}`" in section
+
+
+@pytest.mark.parametrize("name", ["kubetee-image-generation", "kubetee-decisions"])
+def test_documents_say_what_to_pass_when_the_list_has_several_models(name):
+    document = (REPO_ROOT / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
+
+    assert "when it has several, the user chooses" in document
+    assert "`--model ID` in place of `--approved-model`" in document
+
+
 def test_readme_describes_the_skills_by_kind_not_by_product():
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
 
     assert not MODEL_ID_SHAPE.search(readme) and not PRODUCT_NAMES.search(readme)
+    # Not every model runs in a TEE: the name says which ones do.
+    assert "confidential inference services" not in readme
+    assert "name ends in `-tee`" in readme
 
 
 @pytest.mark.parametrize("name", SKILLS)
