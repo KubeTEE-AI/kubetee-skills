@@ -29,6 +29,11 @@ KEY = "unit-test-key"
 # The shape of a gateway model ID, and the product and vendor names of the models
 # that were public when this test was written. None may appear in a package.
 MODEL_ID_SHAPE = re.compile(r"[a-z0-9-]+/[A-Za-z0-9.-]+-tee")
+# The one exception: the gateway's own auto-routing name, in the one document that
+# tells a client how to choose a model. It names no model, vendor or product, and
+# the models behind it are not listed there.
+AUTO_ROUTING_ID = "kubetee/auto-tee"
+AUTO_ROUTING_DOCUMENT = Path("skills/kubetee-model-discovery/SKILL.md")
 PRODUCT_NAMES = re.compile(
     "|".join(
         "".join(parts)
@@ -1533,7 +1538,10 @@ def test_no_package_or_shared_file_names_a_model_a_vendor_or_a_product():
         text = path.read_text(encoding="utf-8")
         checked += 1
         relative = path.relative_to(REPO_ROOT)
-        assert not MODEL_ID_SHAPE.search(text), f"{relative} carries a model ID"
+        ids = set(MODEL_ID_SHAPE.findall(text))
+        if relative == AUTO_ROUTING_DOCUMENT:
+            ids.discard(AUTO_ROUTING_ID)
+        assert not ids, f"{relative} carries a model ID: {sorted(ids)}"
         found = PRODUCT_NAMES.search(text)
         assert not found, f"{relative} names a product: {found.group(0)}"
     # All seven packages and the two shared clients were read.
@@ -1542,6 +1550,18 @@ def test_no_package_or_shared_file_names_a_model_a_vendor_or_a_product():
         "skills"
     }
     assert len([path for path in packaged_text_files() if path.name == "SKILL.md"]) == 7
+
+
+def test_model_discovery_offers_auto_routing_as_a_choice_never_as_a_default():
+    document = (REPO_ROOT / AUTO_ROUTING_DOCUMENT).read_text(encoding="utf-8")
+    section = document.split("## When the user does not want to pick a model", 1)[1]
+    section = " ".join(section.split("\n## ", 1)[0].split())
+
+    assert AUTO_ROUTING_ID in section
+    assert "only when `model_ids` lists it" in section
+    assert "the price of the model that answers" in section
+    assert "`x-litellm-complexity-router-tier`" in section
+    assert "`X-KubeTEE-Proof: 1`" in section
 
 
 def test_readme_describes_the_skills_by_kind_not_by_product():
