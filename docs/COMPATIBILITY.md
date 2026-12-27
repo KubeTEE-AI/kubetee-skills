@@ -38,6 +38,7 @@ This file distinguishes source compatibility from an actually published client a
 | `kubetee-decisions` | 0.1.2 | Decision routes `/v1/systemone` and `/v1/decisions` | Released | Replaced on the production Skills Hub by 0.1.3 (its catalog sha256 was `f2ee86c1e1e366f80e48a1589f3de0d8eedbdfc409396ef7dff9a6e69530cffe`, source `1b7ea4f`) | Not performed |
 | `kubetee-decisions` | 0.1.3 | Decision routes `/v1/systemone` and `/v1/decisions` | Released (PolyForm Shield) | On the production Skills Hub since 2026-12-19 (catalog sha256 `e2062ad3bee97ffd513a88061952251e8c2681dc0963d693dec8ebc8db953b00`, source `c1f9392`) | Not performed |
 | `kubetee-decisions` | 0.1.4 | Decision routes `/v1/systemone` and `/v1/decisions` | Source only (several listed models) | Not submitted | Not performed |
+| `kubetee-platform-guide` | 0.1.0 | Every client route, the MCP gateway and the Skills Hub (no script) | Source only (new) | Not submitted | Not performed |
 
 The four published versions were put on the production Skills Hub before this
 file recorded publications, so their source commit, package SHA-256, Hub index

@@ -13,6 +13,7 @@ Original, client-facing Agent Skills for using KubeTEE inference services. A mod
 | `kubetee-video-generation` | Generate video (from text or reference images) after the user approved the current cost |
 | `kubetee-image-generation` | Generate or edit images and save the decoded files |
 | `kubetee-decisions` | Ask a decision model yes/no, choice and score questions about a text |
+| `kubetee-platform-guide` | Choose the API route, model, MCP tool or skill that fits a job, and know who sees a tool call |
 
 These are the intended packages. Presence here during development does not assert LiteLLM Skills Hub availability. Each package becomes available only after its actual distribution passes the publication checklist.
 
