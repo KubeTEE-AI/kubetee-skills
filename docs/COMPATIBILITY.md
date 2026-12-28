@@ -40,8 +40,10 @@ This file distinguishes source compatibility from an actually published client a
 | `kubetee-decisions` | 0.1.3 | Decision routes `/v1/systemone` and `/v1/decisions` | Released (PolyForm Shield) | On the production Skills Hub since 2026-12-19 (catalog sha256 `e2062ad3bee97ffd513a88061952251e8c2681dc0963d693dec8ebc8db953b00`, source `c1f9392`) | Not performed |
 | `kubetee-decisions` | 0.1.4 | Decision routes `/v1/systemone` and `/v1/decisions` | Source only (several listed models) | Not submitted | Not performed |
 
-The four published versions were put on the production Skills Hub before this
-file recorded publications, so their source commit, package SHA-256, Hub index
+The first four published versions (`kubetee-gateway-quickstart`,
+`kubetee-model-discovery` and `kubetee-request-troubleshooting` 0.1.0, and
+`kubetee-attestation-verification` 0.2.0) were put on the production Skills Hub
+before this file recorded publications, so their source commit, package SHA-256, Hub index
 revision and scanner report are not listed here. Published 0.2.0 has the two
 majors that 0.3.0 fixes: on the SNP path its verifier pin does not check the
 registry signature, and it compares neither the guest policy, VMPL nor TCB.
