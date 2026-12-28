@@ -836,7 +836,7 @@ def test_every_package_carries_the_required_notice_and_the_licence_url():
     notice = licence.splitlines()[0]
     assert notice.startswith("Required Notice: ")
     packages = sorted((root / "skills").glob("*/SKILL.md"))
-    assert len(packages) == 7
+    assert len(packages) == 8
     for document in packages:
         lines = document.read_text(encoding="utf-8").splitlines()
         assert notice in lines, document

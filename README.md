@@ -13,6 +13,7 @@ Original, client-facing Agent Skills for using KubeTEE inference services. A mod
 | `kubetee-video-generation` | Generate video (from text or reference images) after the user approved the current cost |
 | `kubetee-image-generation` | Generate or edit images and save the decoded files |
 | `kubetee-decisions` | Ask a decision model yes/no, choice and score questions about a text |
+| `kubetee-platform-guide` | Choose the API route, model, MCP tool or skill that fits a job, and know who sees a tool call |
 
 Released packages are on the KubeTEE Skills Hub. The version there can be older than the source here, and a new package is there only after it passes the publication checklist: [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md) lists what is on the Hub.
 

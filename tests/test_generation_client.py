@@ -34,11 +34,12 @@ KEY = "unit-test-key"
 # The shape of a gateway model ID, and the product and vendor names of the models
 # that were public when this test was written. None may appear in a package.
 MODEL_ID_SHAPE = re.compile(r"[a-z0-9-]+/[A-Za-z0-9.-]+-tee")
-# The one exception: the gateway's own auto-routing name, in the one document that
-# tells a client how to choose a model. It names no model, vendor or product, and
-# the models behind it are not listed there.
+# The one exception: the gateway's own auto-routing name, in the document that
+# tells a client how to choose a model and in the guide to the whole platform. It
+# names no model, vendor or product, and the models behind it are not listed there.
 AUTO_ROUTING_ID = "kubetee/auto-tee"
 AUTO_ROUTING_DOCUMENT = Path("skills/kubetee-model-discovery/SKILL.md")
+PLATFORM_GUIDE = Path("skills/kubetee-platform-guide/SKILL.md")
 PRODUCT_NAMES = re.compile(
     "|".join(
         "".join(parts)
@@ -1551,17 +1552,17 @@ def test_no_package_or_shared_file_names_a_model_a_vendor_or_a_product():
         checked += 1
         relative = path.relative_to(REPO_ROOT)
         ids = set(MODEL_ID_SHAPE.findall(text))
-        if relative == AUTO_ROUTING_DOCUMENT:
+        if relative in (AUTO_ROUTING_DOCUMENT, PLATFORM_GUIDE):
             ids.discard(AUTO_ROUTING_ID)
         assert not ids, f"{relative} carries a model ID: {sorted(ids)}"
         found = PRODUCT_NAMES.search(text)
         assert not found, f"{relative} names a product: {found.group(0)}"
-    # All seven packages and the two shared clients were read.
+    # All eight packages and the two shared clients were read.
     assert checked >= 16
     assert {path.parts[-3] for path in packaged_text_files() if path.name == "SKILL.md"} == {
         "skills"
     }
-    assert len([path for path in packaged_text_files() if path.name == "SKILL.md"]) == 7
+    assert len([path for path in packaged_text_files() if path.name == "SKILL.md"]) == 8
 
 
 def test_model_discovery_offers_auto_routing_as_a_choice_never_as_a_default():
