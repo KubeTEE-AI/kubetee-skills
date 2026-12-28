@@ -208,7 +208,7 @@ one call is gone in the next.
    failed run, and do not describe the privacy settings as verified.
 
    **Known on 2026-12-28.** The production gateway runs release
-   `1.115.1-kubetee.1`. No version of this skill has reviewed the startup
+   1.115.1-kubetee.1. No version of this skill has reviewed the startup
    arguments of that release, so `config` fails for every reader, with exit 2
    and this line:
 
@@ -298,7 +298,7 @@ Intel TDX evidence a backend returns with a request. This skill does not run
 it: every step and the verdict here are about the gateway.
 
 Version 0.5.1 changes the instructions only: step 7 says that `config` fails
-for every reader on gateway release `1.115.1-kubetee.1`, and what that means.
+for every reader on gateway release 1.115.1-kubetee.1, and what that means.
 
 ## What a complete PASS does and does not prove
 

@@ -859,11 +859,13 @@ def test_documents_name_the_release_whose_config_step_fails_for_everyone():
     helper = (SCRIPT_DIR / "attestation_audit.py").read_text(encoding="utf-8")
     assert "the pinned litellm startup argv is not one this version reviewed; " in helper
     for text in (skill, runbook):
-        assert "**Known on 2026-12-28.**" in text and "`1.115.1-kubetee.1`" in text
+        assert "**Known on 2026-12-28.**" in text and "1.115.1-kubetee.1" in text
         assert message in text
         assert "`config` fails for every reader" in text
         assert "cannot be checked with this skill yet" in text
         # A different failure must not be read as the known one.
         assert "Any other text after `CONFIG NOT VERIFIED:` is not this case" in text
+    # SkillSpector reads a code-marked name with a dot in SKILL.md as a file the package should hold.
+    assert "`1.115.1-kubetee.1`" not in skill
     assert "the script contains the lines that read `/etc/litellm/config.yaml`" in runbook
     assert "the script and contains" not in runbook
