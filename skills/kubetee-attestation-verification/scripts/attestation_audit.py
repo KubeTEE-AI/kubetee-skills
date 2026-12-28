@@ -2171,7 +2171,7 @@ CONFIG_STARTUP_LINES = (
 # argument after it): SHA-256 of its compact JSON array,
 # json.dumps(args, separators=(",", ":")), ASCII-escaped.
 REVIEWED_STARTUP_SHA256 = frozenset(
-    {"8dd34b25cb7a1a06fdff312b9038fce0ebca6fd3d7ca33e1d9aee0573c311c4e"}
+    {"c37cecfe63c9fa997d35106a76d79b240943ccb0c5525912d04589f35d88c320"}
 )
 REVIEWED_POLICY_RULES_SHA256 = frozenset(
     {"340b1b97594e9967fc92113fe46b3605201b84c6d1790ff18e9f36dacb1e5267"}
@@ -2261,24 +2261,33 @@ PRIVACY_PINS: tuple[tuple[tuple[str, ...], Any, str], ...] = (
 )
 # Callbacks are listed by name; the reader judges whether each is acceptable.
 CALLBACKS_PATH = ("litellm_settings", "callbacks")
-# From overlay release kubetee.27 the gateway image's privacy module removes MCP
+# From gateway release 1.112.2-kubetee.27 the image's privacy module removes MCP
 # tool-call arguments and results from usage rows, and the config no longer
-# excludes that metadata. For an image before it, or one whose tag does not
-# name its overlay release, the config exclusion is still required.
-MCP_SCRUB_RELEASE = 27
+# excludes that metadata. The number after "kubetee." starts again with a new
+# LiteLLM version, so the LiteLLM version is compared first. For an image before
+# that release, or one whose tag does not name its release in this plain form,
+# the config exclusion is still required.
+MCP_SCRUB_RELEASE = (1, 112, 2, 27)
 MCP_EXCLUDE_PIN = (
     ("general_settings", "spend_logs_metadata_fields", "exclude"),
     ["mcp_tool_call_metadata"],
     "MCP tool-call arguments and results are left out of spend-log metadata",
 )
-_OVERLAY_RELEASE_RE = re.compile(r":[0-9][0-9A-Za-z.]*-kubetee\.([0-9]{1,6})@sha256:[0-9a-f]{64}\Z")
+_RELEASE_NUMBER = r"(0|[1-9][0-9]{0,5})"
+_GATEWAY_RELEASE_RE = re.compile(
+    rf":{_RELEASE_NUMBER}\.{_RELEASE_NUMBER}\.{_RELEASE_NUMBER}-kubetee\.{_RELEASE_NUMBER}"
+    r"@sha256:[0-9a-f]{64}\Z"
+)
 
 
-def overlay_release(image_ref: str) -> int | None:
-    """The kubetee overlay release a gateway image tag names, or None."""
+def gateway_release(image_ref: str) -> tuple[int, int, int, int] | None:
+    """(LiteLLM major, minor, patch, overlay number) a gateway image tag names, or None."""
 
-    match = _OVERLAY_RELEASE_RE.search(image_ref)
-    return int(match.group(1)) if match else None
+    match = _GATEWAY_RELEASE_RE.search(image_ref)
+    if match is None:
+        return None
+    major, minor, patch, overlay = (int(number) for number in match.groups())
+    return major, minor, patch, overlay
 
 
 _YAML_KEY_RE = re.compile(r"( *)([A-Za-z0-9_]+):(?: (.*))?\Z")
@@ -2613,7 +2622,7 @@ def privacy_report(config_text: str, image_ref: str) -> tuple[list[str], int]:
     whether MCP arguments are scrubbed in code or must be excluded by the config.
     """
 
-    release = overlay_release(image_ref)
+    release = gateway_release(image_ref)
     scrubs_in_code = release is not None and release >= MCP_SCRUB_RELEASE
     pins = PRIVACY_PINS if scrubs_in_code else (*PRIVACY_PINS, MCP_EXCLUDE_PIN)
     lines, differs = [], 0
@@ -2634,11 +2643,12 @@ def privacy_report(config_text: str, image_ref: str) -> tuple[list[str], int]:
         "in-process callbacks the gateway loads; judge each name"
     )
     if scrubs_in_code:
+        major, minor, patch, overlay = release
         lines.append(
             f"PRIVACY not-in-config MCP tool-call arguments and results: the attested image "
-            f"(overlay release kubetee.{release}) removes them from usage rows in its privacy "
-            "module, not through a config setting; this check reads the config only and "
-            "does not show it"
+            f"(gateway release {major}.{minor}.{patch}-kubetee.{overlay}) removes them from usage "
+            "rows in its privacy module, not through a config setting; this check reads the "
+            "config only and does not show it"
         )
     return lines, differs
 

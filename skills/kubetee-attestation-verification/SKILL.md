@@ -205,23 +205,7 @@ one call is gone in the next.
    same. "Not verified" means this skill version could not check the
    configuration; it is not, by itself, evidence of a problem, and it is not
    evidence that the settings are as documented either. Do not turn it into a
-   failed run, and do not describe the privacy settings as verified.
-
-   **Known on 2026-12-28.** The production gateway runs release
-   1.115.1-kubetee.1. No version of this skill has reviewed the startup
-   arguments of that release, so `config` fails for every reader, with exit 2
-   and this line:
-
-   ```text
-   error: CONFIG NOT VERIFIED: the pinned litellm startup argv is not one this version reviewed; install a version of this skill that reviewed this release
-   ```
-
-   It means that the privacy settings of this release cannot be checked with
-   this skill yet. Tell the user that. The audit result of steps 1-6 stays as
-   it is. Any other text after `CONFIG NOT VERIFIED:` is not this case: report
-   it as printed.
-
-   On a verified chain it first prints the attested HOST_DATA,
+   failed run, and do not describe the privacy settings as verified. On a verified chain it first prints the attested HOST_DATA,
    the recomputed InitData SHA-384 that matches it, the pinned
    `KUBETEE_CONFIG_SHA256` and the SHA-256 recomputed from the published
    config.yaml (`CONFIG-DIGEST` lines; show these to the user), then each
@@ -297,8 +281,12 @@ unchanged. The pinned verifier also has a `verify-backend` command, for the
 Intel TDX evidence a backend returns with a request. This skill does not run
 it: every step and the verdict here are about the gateway.
 
-Version 0.5.1 changes the instructions only: step 7 says that `config` fails
-for every reader on gateway release 1.115.1-kubetee.1, and what that means.
+Version 0.5.1 reviewed the startup arguments of gateway release
+1.115.1-kubetee.1, which runs now, so `config` can check that release. A capture
+of an earlier release ends with `CONFIG NOT VERIFIED`. `config` also compares
+the LiteLLM version of the image before its overlay number, which starts again
+with a new LiteLLM version. The verifier pin, the capture and the state schema
+are unchanged.
 
 ## What a complete PASS does and does not prove
 

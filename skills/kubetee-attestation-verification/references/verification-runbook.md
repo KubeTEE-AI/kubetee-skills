@@ -789,7 +789,7 @@ CONFIG-CHAIN PASS the evidence's vm_config.initdata_toml is the published one
 PRIVACY as-documented <setting> = <value>: <meaning>
 ...
 PRIVACY listed litellm_settings.callbacks = [...]: in-process callbacks the gateway loads; judge each name
-PRIVACY not-in-config MCP tool-call arguments and results: the attested image (overlay release kubetee.<N>) removes them from usage rows in its privacy module, not through a config setting; this check reads the config only and does not show it
+PRIVACY not-in-config MCP tool-call arguments and results: the attested image (gateway release <LiteLLM version>-kubetee.<N>) removes them from usage rows in its privacy module, not through a config setting; this check reads the config only and does not show it
 CONFIG VERIFIED; all 10 privacy settings as documented
 ```
 
@@ -808,14 +808,16 @@ The settings it reads, with the documented value:
 | `litellm_settings.failure_callback` | `[]` | no external logging callback runs on failure |
 | `model_list` | `[]` | no model or provider credential is defined in the file |
 
-MCP tool-call arguments and results: from overlay release `kubetee.27` the
+MCP tool-call arguments and results: from gateway release `1.112.2-kubetee.27` the
 image's privacy module removes them from usage rows and keeps the tool name,
 server name, cost and session id; the config no longer excludes that metadata
 as a whole. `config` reads the release from the tag of the attested image (the
-one the signed reference names, pinned by digest). For `kubetee.27` and later
+one the signed reference names, pinned by digest). It compares the LiteLLM
+version first and then the number after `kubetee.`, which starts again with a
+new LiteLLM version. For `1.112.2-kubetee.27` and later
 it prints a `PRIVACY not-in-config` line, never counted as a setting it read,
 because a config check cannot verify code. For an earlier release, or a tag
-that names no release, it requires
+that does not name its release in this plain form, it requires
 `general_settings.spend_logs_metadata_fields.exclude` = `[mcp_tool_call_metadata]`
 as an eleventh setting.
 
@@ -836,19 +838,6 @@ configuration as not verified. A common cause is a running gateway release
 whose startup argv or policy rules this skill version has not reviewed (next
 paragraph), and a real digest mismatch reports the same; on its own it is not, by itself, evidence of a problem, and not evidence
 that the settings are as documented either.
-
-**Known on 2026-12-28.** The production gateway runs release
-`1.115.1-kubetee.1`. No version of this skill has reviewed the startup
-arguments of that release, so `config` fails for every reader, with exit 2 and
-this line:
-
-```text
-error: CONFIG NOT VERIFIED: the pinned litellm startup argv is not one this version reviewed; install a version of this skill that reviewed this release
-```
-
-It means that the privacy settings of this release cannot be checked with this
-skill yet. The audit result stays as it is. Any other text after
-`CONFIG NOT VERIFIED:` is not this case: report it as printed.
 
 Why reviewed digests: whether the pinned `KUBETEE_CONFIG_SHA256` is enforced
 depends on what the startup argv and the policy rules do, which no
