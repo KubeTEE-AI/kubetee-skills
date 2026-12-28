@@ -60,9 +60,9 @@ pytestmark = pytest.mark.skipif(
     os.name != "posix", reason="secure descriptors/owner modes require POSIX"
 )
 
-IMAGE = "ghcr.io/kubetee-ai/litellm-database:1.0.0-kubetee.30@sha256:" + "ab" * 32
-OTHER_IMAGE = "ghcr.io/kubetee-ai/litellm-database:1.0.0-kubetee.31@sha256:" + "cd" * 32
-OLD_IMAGE = "ghcr.io/kubetee-ai/litellm-database:1.0.0-kubetee.26@sha256:" + "ab" * 32
+IMAGE = "ghcr.io/kubetee-ai/litellm-database:1.112.2-kubetee.30@sha256:" + "ab" * 32
+OTHER_IMAGE = "ghcr.io/kubetee-ai/litellm-database:1.112.2-kubetee.31@sha256:" + "cd" * 32
+OLD_IMAGE = "ghcr.io/kubetee-ai/litellm-database:1.112.2-kubetee.26@sha256:" + "ab" * 32
 CONFIG = b"""general_settings:
   disable_requester_ip_address_logging: true
   master_key: os.environ/PROXY_MASTER_KEY
@@ -671,9 +671,30 @@ MCP_EXCLUDED = CONFIG.replace(
     "image",
     [
         OLD_IMAGE,
-        "ghcr.io/kubetee-ai/litellm-database:1.0.0@sha256:" + "ab" * 32,
-        "ghcr.io/kubetee-ai/litellm-database:1.0.0-kubetee.x27@sha256:" + "ab" * 32,
-        "ghcr.io/kubetee-ai/litellm-database:1.0.0-kubetee.27-rc@sha256:" + "ab" * 32,
+        *(
+            f"ghcr.io/kubetee-ai/litellm-database:{tag}@sha256:" + "ab" * 32
+            for tag in (
+                # Older than 1.112.2-kubetee.27, whatever the overlay number is.
+                "1.111.0-kubetee.40",
+                "1.9.9-kubetee.99",
+                "0.115.1-kubetee.99",
+                # No plain LiteLLM version and overlay number to compare.
+                "1.115.1",
+                "1.115.1-kubetee.x27",
+                "1.115.1-kubetee.27-rc",
+                "1.115.1-kubetee.",
+                "1.115.1rc1-kubetee.1",
+                "1.115.1.dev2-kubetee.1",
+                "1.115.1-rc.1-kubetee.1",
+                "1.115-kubetee.1",
+                "01.115.1-kubetee.1",
+                "v1.115.1-kubetee.1",
+                "latest",
+            )
+        ),
+        "ghcr.io/kubetee-ai/litellm-database:1.115.1-kubetee.1",
+        "unreadable",
+        "",
     ],
 )
 def test_an_image_that_does_not_scrub_mcp_arguments_needs_the_config_exclusion(image):
@@ -690,16 +711,29 @@ def test_an_image_that_does_not_scrub_mcp_arguments_needs_the_config_exclusion(i
     )
 
 
-@pytest.mark.parametrize("release", [27, 28, 100])
+@pytest.mark.parametrize(
+    "release",
+    [
+        "1.112.2-kubetee.27",
+        "1.112.2-kubetee.100",
+        # The overlay number starts again with a new LiteLLM version.
+        "1.112.9-kubetee.2",
+        "1.115.1-kubetee.1",
+        "1.115.1-kubetee.0",
+        "2.0.0-kubetee.1",
+    ],
+)
 def test_an_image_that_scrubs_mcp_arguments_is_stated_and_not_counted(release):
-    image = f"ghcr.io/kubetee-ai/litellm-database:1.112.2-kubetee.{release}@sha256:" + "ab" * 32
+    image = f"ghcr.io/kubetee-ai/litellm-database:{release}@sha256:" + "ab" * 32
     lines, differs = privacy_report(CONFIG.decode(), image)
     assert differs == 0
     assert sum(line.startswith("PRIVACY as-documented") for line in lines) == len(PRIVACY_PINS)
     assert lines[-1].startswith(
         f"PRIVACY not-in-config MCP tool-call arguments and results: the attested image "
-        f"(overlay release kubetee.{release})"
+        f"(gateway release {release}) removes them from usage rows in its privacy module, "
+        "not through a config setting"
     )
+    assert lines[-1].endswith("this check reads the config only and does not show it")
 
 
 def test_an_absent_setting_is_reported_as_absent_not_as_documented():
@@ -732,6 +766,16 @@ def test_the_shipped_reviewed_digests_are_sha256_hex():
         digests = re.findall(r'"([^"]*)"', block)
         assert digests and all(re.fullmatch(r"[0-9a-f]{64}", d) for d in digests)
     assert shipped
+
+
+def test_the_reviewed_startup_is_the_one_of_the_release_that_runs_now():
+    # The autouse fixture replaced the module value; read the source instead.
+    source = (SCRIPT_DIR / "attestation_audit.py").read_text()
+    block = source.split("REVIEWED_STARTUP_SHA256 = frozenset(", 1)[1].split(")", 1)[0]
+    # Gateway release 1.115.1-kubetee.1. The argv of a release that is no longer served is dropped.
+    assert re.findall(r'"([^"]*)"', block) == [
+        "c37cecfe63c9fa997d35106a76d79b240943ccb0c5525912d04589f35d88c320"
+    ]
 
 
 @pytest.mark.parametrize(
@@ -844,3 +888,21 @@ def test_the_config_step_is_optional_and_never_fails_a_passed_audit():
     assert "it is not, by itself, evidence of a problem" in skill
     assert "## 9b. Optional: read the verified gateway configuration" in runbook
     assert "It does not turn a passed audit into a failed one" in runbook
+
+
+def test_documents_name_the_release_this_version_reviewed():
+    package = SCRIPT_DIR.parent
+    skill = " ".join((package / "SKILL.md").read_text(encoding="utf-8").split())
+    runbook = " ".join(
+        (package / "references" / "verification-runbook.md").read_text(encoding="utf-8").split()
+    )
+    assert "Version 0.5.1 reviewed the startup arguments of gateway release" in skill
+    assert "1.115.1-kubetee.1, which runs now" in skill
+    # SkillSpector reads a code-marked name with a dot in SKILL.md as a file the package should hold.
+    assert "`1.115.1-kubetee.1`" not in skill
+    assert "from gateway release `1.112.2-kubetee.27`" in runbook
+    assert "It compares the LiteLLM version first" in runbook
+    for text in (skill, runbook):
+        assert "Known on" not in text
+    assert "the script contains the lines that read `/etc/litellm/config.yaml`" in runbook
+    assert "the script and contains" not in runbook

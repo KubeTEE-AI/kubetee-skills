@@ -17,9 +17,9 @@ Use the locked Python 3.11 development environment:
 uv venv .venv --python 3.11
 uv pip sync --python .venv/bin/python --require-hashes requirements-dev.lock
 .venv/bin/python -m pytest -q
-.venv/bin/ruff check scripts tests
-.venv/bin/ruff format --check scripts tests
-.venv/bin/python -m compileall -q scripts tests
+.venv/bin/ruff check scripts shared tests
+.venv/bin/ruff format --check scripts shared tests
+.venv/bin/python -m compileall -q scripts shared tests
 .venv/bin/python scripts/skill_tools.py validate .
 .venv/bin/python scripts/skill_tools.py package . dist/candidate
 ```

@@ -4,7 +4,7 @@ description: Audit public KubeTEE AMD SEV-SNP v2 attestation evidence.
 license: PolyForm-Shield-1.0.0
 metadata:
   author: KubeTEE-AI
-  version: "0.5.0"
+  version: "0.5.1"
 compatibility: Python 3.10+ on POSIX with TLS 1.3; Rust 1.88+; source-built verifier
 allowed-tools: Read, Glob, Grep
 permissions:
@@ -280,6 +280,13 @@ Cargo.lock and the package ships none. The capture and the state schema are
 unchanged. The pinned verifier also has a `verify-backend` command, for the
 Intel TDX evidence a backend returns with a request. This skill does not run
 it: every step and the verdict here are about the gateway.
+
+Version 0.5.1 reviewed the startup arguments of gateway release
+1.115.1-kubetee.1, which runs now, so `config` can check that release. A capture
+of an earlier release ends with `CONFIG NOT VERIFIED`. `config` also compares
+the LiteLLM version of the image before its overlay number, which starts again
+with a new LiteLLM version. The verifier pin, the capture and the state schema
+are unchanged.
 
 ## What a complete PASS does and does not prove
 

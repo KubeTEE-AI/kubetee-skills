@@ -771,7 +771,7 @@ The chain it checks:
 | InitData | the generated layout (`algorithm = "sha384"`, `version = "0.1.0"`, `[data]` with `role`, `aa.toml`, `cdh.toml`, `policy.rego`); role `litellm`; on Python 3.11+ `tomllib` must parse the same values |
 | Agent policy | one `policy_data` block; exactly one `litellm` container; the rules (the text before `policy_data`) have a SHA-256 this version reviewed, and deny `CreateContainerRequest`, `ExecProcessRequest`, `CopyFileRequest` and `WriteStreamRequest` by default, with no `AllowRequestsFailingPolicy` or `SetPolicyRequest` default of `true`; `hostname_regex`, `pod_name_regex` and `initdata_env_regex` are anchored to their own variable names |
 | Image | the container's pinned image is the `image_ref` the signed reference names for this HOST_DATA (its current tuple or one release entry) |
-| Startup | the pinned argv is `python -I -S -c <script> --config /run/kubetee-confidential/config.yaml …` with no later `--config` or `-c` argument; the whole argv has a SHA-256 this version reviewed (over its compact JSON array, `json.dumps(args, separators=(",", ":"))`), and the script and contains the lines that read `/etc/litellm/config.yaml`, exit unless its SHA-256 equals `KUBETEE_CONFIG_SHA256`, and write it to `/run/kubetee-confidential/config.yaml` |
+| Startup | the pinned argv is `python -I -S -c <script> --config /run/kubetee-confidential/config.yaml …` with no later `--config` or `-c` argument; the whole argv has a SHA-256 this version reviewed (over its compact JSON array, `json.dumps(args, separators=(",", ":"))`), and the script contains the lines that read `/etc/litellm/config.yaml`, exit unless its SHA-256 equals `KUBETEE_CONFIG_SHA256`, and write it to `/run/kubetee-confidential/config.yaml` |
 | Config | `sha256(config.yaml)` equals the one `KUBETEE_CONFIG_SHA256` value pinned in the container's environment |
 | Served copy | when present, `evidence.vm_config.initdata_toml` equals the published InitData byte for byte |
 
@@ -789,7 +789,7 @@ CONFIG-CHAIN PASS the evidence's vm_config.initdata_toml is the published one
 PRIVACY as-documented <setting> = <value>: <meaning>
 ...
 PRIVACY listed litellm_settings.callbacks = [...]: in-process callbacks the gateway loads; judge each name
-PRIVACY not-in-config MCP tool-call arguments and results: the attested image (overlay release kubetee.<N>) removes them from usage rows in its privacy module, not through a config setting; this check reads the config only and does not show it
+PRIVACY not-in-config MCP tool-call arguments and results: the attested image (gateway release <LiteLLM version>-kubetee.<N>) removes them from usage rows in its privacy module, not through a config setting; this check reads the config only and does not show it
 CONFIG VERIFIED; all 10 privacy settings as documented
 ```
 
@@ -808,14 +808,16 @@ The settings it reads, with the documented value:
 | `litellm_settings.failure_callback` | `[]` | no external logging callback runs on failure |
 | `model_list` | `[]` | no model or provider credential is defined in the file |
 
-MCP tool-call arguments and results: from overlay release `kubetee.27` the
+MCP tool-call arguments and results: from gateway release `1.112.2-kubetee.27` the
 image's privacy module removes them from usage rows and keeps the tool name,
 server name, cost and session id; the config no longer excludes that metadata
 as a whole. `config` reads the release from the tag of the attested image (the
-one the signed reference names, pinned by digest). For `kubetee.27` and later
+one the signed reference names, pinned by digest). It compares the LiteLLM
+version first and then the number after `kubetee.`, which starts again with a
+new LiteLLM version. For `1.112.2-kubetee.27` and later
 it prints a `PRIVACY not-in-config` line, never counted as a setting it read,
 because a config check cannot verify code. For an earlier release, or a tag
-that names no release, it requires
+that does not name its release in this plain form, it requires
 `general_settings.spend_logs_metadata_fields.exclude` = `[mcp_tool_call_metadata]`
 as an eleventh setting.
 

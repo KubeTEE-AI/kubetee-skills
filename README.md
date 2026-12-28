@@ -14,13 +14,13 @@ Original, client-facing Agent Skills for using KubeTEE inference services. A mod
 | `kubetee-image-generation` | Generate or edit images and save the decoded files |
 | `kubetee-decisions` | Ask a decision model yes/no, choice and score questions about a text |
 
-These are the intended packages. Presence here during development does not assert LiteLLM Skills Hub availability. Each package becomes available only after its actual distribution passes the publication checklist.
+Released packages are on the KubeTEE Skills Hub. The version there can be older than the source here, and a new package is there only after it passes the publication checklist: [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md) lists what is on the Hub.
 
 ## Package and install model
 
-Every package has its own `skills/<name>/SKILL.md` plus optional local `scripts/` and `references/`. Published ZIPs place `SKILL.md` at the archive root and have deterministic metadata and SHA-256 manifests. The client can inspect a package before installing it; a scan or verification badge is not permission to execute downloaded code.
+Every package has its own `skills/<name>/SKILL.md` plus optional local `scripts/` and `references/`. The ZIPs built here place `SKILL.md` at the archive root and have deterministic metadata and SHA-256 manifests. The Hub repacks them: its archives hold `.claude-plugin/plugin.json` and `skills/<name>/`, so their SHA-256 differs from a local build. Compare the files inside, or compare the archive with the SHA-256 in the Hub catalog. The client can inspect a package before installing it; a scan or verification badge is not permission to execute downloaded code.
 
-For the currently approved Hub URL, installation command, supported agent matrix, and exact package digests, see [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md). Do not infer Hermes compatibility from another agent's successful installation. Withdrawing a Hub package does not remove an already-installed copy.
+The public catalog is <https://llm.kubetee.ai/public/skill_hub>. It needs no key and gives a download URL and a SHA-256 for each skill; a download needs a KubeTEE key. The setup skill <https://kubetee.ai/SKILL.md> installs all of them for your agent. For versions, catalog digests and what is proved for each agent, see [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md). Do not infer Hermes compatibility from another agent's successful installation. Withdrawing a Hub package does not remove an already-installed copy.
 
 ## Safety boundary
 

@@ -1485,6 +1485,11 @@ def test_image_and_decision_documents_state_their_response_facts():
     assert "refuses any other key" in decisions
     assert "`extra_images_skipped`" in image
     assert "`partial_coverage: true`" in decisions and "still billed" in decisions
+    # Not every model reports coverage, on either route: null is "unknown", never "covered".
+    assert "`null` means that nothing was reported, not that the text was covered" in decisions
+    assert "use `systemone` when the text may be very long" not in decisions
+    assert "the selected `choice` and `usage`." in decisions
+    assert "It is not the ID you requested" not in decisions
 
 
 @pytest.mark.parametrize("name", SKILLS)

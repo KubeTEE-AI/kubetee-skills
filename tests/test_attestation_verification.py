@@ -4459,7 +4459,7 @@ def test_documents_describe_the_crl_request_and_the_offline_option():
     assert "never add `--accept-signing-key`" in words.lower()
     # The declared network scope names the new outbound request.
     assert "AMD's certificate revocation list" in skill.split("---")[1]
-    assert 'version: "0.5.0"' in skill.split("---")[1]
+    assert 'version: "0.5.1"' in skill.split("---")[1]
 
 
 def test_the_wall_clock_reads_the_system_clock(monkeypatch):

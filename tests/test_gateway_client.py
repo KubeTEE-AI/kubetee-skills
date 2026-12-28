@@ -1627,6 +1627,24 @@ def test_compatibility_matrix_lists_each_gateway_skill_version(name):
     assert f"| `{name}` | 0.1.0 |" in compatibility
 
 
+def test_the_review_procedure_checks_the_folders_ci_checks():
+    review = (REPO_ROOT / "docs" / "REVIEW.md").read_text(encoding="utf-8")
+    workflow = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+
+    for command in ("ruff check", "ruff format --check", "compileall -q"):
+        assert f"{command} scripts shared tests" in workflow
+        assert f"{command} scripts shared tests" in review
+
+
+def test_readme_says_where_to_get_the_skills_and_what_the_hub_archives_hold():
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+
+    assert "https://llm.kubetee.ai/public/skill_hub" in readme
+    assert "https://kubetee.ai/SKILL.md" in readme
+    assert "`.claude-plugin/plugin.json`" in readme and "`skills/<name>/`" in readme
+    assert "Published ZIPs place `SKILL.md` at the archive root" not in readme
+
+
 # --- end-to-end findings: probe cap, real arrival bursts, public metadata ---
 
 OFFICIAL_CATALOG = "https://llm.kubetee.ai/public/model_hub"
