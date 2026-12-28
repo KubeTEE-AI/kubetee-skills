@@ -896,8 +896,12 @@ def test_documents_name_the_release_this_version_reviewed():
     runbook = " ".join(
         (package / "references" / "verification-runbook.md").read_text(encoding="utf-8").split()
     )
-    assert "Version 0.5.1 reviewed the startup arguments of gateway release" in skill
-    assert "1.115.1-kubetee.1, which runs now" in skill
+    assert (
+        "Version 0.5.1 reviewed the startup arguments that the gateway has since release" in skill
+    )
+    assert "1.115.1-kubetee.1, so `config` can check that release and every later one" in skill
+    # A sentence about the release that runs today is out of date after the next one.
+    assert "which runs now" not in skill
     # SkillSpector reads a code-marked name with a dot in SKILL.md as a file the package should hold.
     assert "`1.115.1-kubetee.1`" not in skill
     assert "from gateway release `1.112.2-kubetee.27`" in runbook

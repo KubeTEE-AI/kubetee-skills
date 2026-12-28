@@ -281,9 +281,10 @@ unchanged. The pinned verifier also has a `verify-backend` command, for the
 Intel TDX evidence a backend returns with a request. This skill does not run
 it: every step and the verdict here are about the gateway.
 
-Version 0.5.1 reviewed the startup arguments of gateway release
-1.115.1-kubetee.1, which runs now, so `config` can check that release. A capture
-of an earlier release ends with `CONFIG NOT VERIFIED`. `config` also compares
+Version 0.5.1 reviewed the startup arguments that the gateway has since release
+1.115.1-kubetee.1, so `config` can check that release and every later one that
+starts with the same arguments. A capture of an earlier release, or of one with
+other arguments, ends with `CONFIG NOT VERIFIED`. `config` also compares
 the LiteLLM version of the image before its overlay number, which starts again
 with a new LiteLLM version. The verifier pin, the capture and the state schema
 are unchanged.
