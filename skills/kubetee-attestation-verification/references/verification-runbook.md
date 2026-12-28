@@ -771,7 +771,7 @@ The chain it checks:
 | InitData | the generated layout (`algorithm = "sha384"`, `version = "0.1.0"`, `[data]` with `role`, `aa.toml`, `cdh.toml`, `policy.rego`); role `litellm`; on Python 3.11+ `tomllib` must parse the same values |
 | Agent policy | one `policy_data` block; exactly one `litellm` container; the rules (the text before `policy_data`) have a SHA-256 this version reviewed, and deny `CreateContainerRequest`, `ExecProcessRequest`, `CopyFileRequest` and `WriteStreamRequest` by default, with no `AllowRequestsFailingPolicy` or `SetPolicyRequest` default of `true`; `hostname_regex`, `pod_name_regex` and `initdata_env_regex` are anchored to their own variable names |
 | Image | the container's pinned image is the `image_ref` the signed reference names for this HOST_DATA (its current tuple or one release entry) |
-| Startup | the pinned argv is `python -I -S -c <script> --config /run/kubetee-confidential/config.yaml …` with no later `--config` or `-c` argument; the whole argv has a SHA-256 this version reviewed (over its compact JSON array, `json.dumps(args, separators=(",", ":"))`), and the script and contains the lines that read `/etc/litellm/config.yaml`, exit unless its SHA-256 equals `KUBETEE_CONFIG_SHA256`, and write it to `/run/kubetee-confidential/config.yaml` |
+| Startup | the pinned argv is `python -I -S -c <script> --config /run/kubetee-confidential/config.yaml …` with no later `--config` or `-c` argument; the whole argv has a SHA-256 this version reviewed (over its compact JSON array, `json.dumps(args, separators=(",", ":"))`), and the script contains the lines that read `/etc/litellm/config.yaml`, exit unless its SHA-256 equals `KUBETEE_CONFIG_SHA256`, and write it to `/run/kubetee-confidential/config.yaml` |
 | Config | `sha256(config.yaml)` equals the one `KUBETEE_CONFIG_SHA256` value pinned in the container's environment |
 | Served copy | when present, `evidence.vm_config.initdata_toml` equals the published InitData byte for byte |
 
@@ -836,6 +836,19 @@ configuration as not verified. A common cause is a running gateway release
 whose startup argv or policy rules this skill version has not reviewed (next
 paragraph), and a real digest mismatch reports the same; on its own it is not, by itself, evidence of a problem, and not evidence
 that the settings are as documented either.
+
+**Known on 2026-12-28.** The production gateway runs release
+`1.115.1-kubetee.1`. No version of this skill has reviewed the startup
+arguments of that release, so `config` fails for every reader, with exit 2 and
+this line:
+
+```text
+error: CONFIG NOT VERIFIED: the pinned litellm startup argv is not one this version reviewed; install a version of this skill that reviewed this release
+```
+
+It means that the privacy settings of this release cannot be checked with this
+skill yet. The audit result stays as it is. Any other text after
+`CONFIG NOT VERIFIED:` is not this case: report it as printed.
 
 Why reviewed digests: whether the pinned `KUBETEE_CONFIG_SHA256` is enforced
 depends on what the startup argv and the policy rules do, which no

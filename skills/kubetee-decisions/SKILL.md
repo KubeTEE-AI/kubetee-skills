@@ -98,12 +98,12 @@ Use `--route decisions` for the second shape. The command prints one compact JSO
 | score | `score` is a number, and it can be a fraction (for example 0.69), not a whole level index. `probabilities` gives every level, which is the direct way to see which level the model favors. The scale of `score` is not confirmed here: report the number as returned and do not convert it to a level or a percentage. |
 | `confidence`, `legend` | An answer can carry these. The client passes them through exactly as returned; their meaning and scale are not confirmed here, so quote them as returned and do not build a decision on them. |
 | `usage` | `input_tokens` and `output_tokens` as reported; `null` means not reported, not zero. |
-| `coverage` | `systemone` only: `all`, or `partial` (also `partial_coverage: true`) when the text was too long to be covered in full. `null` when not reported, as on `decisions`. |
-| `response_model` | The service's own name for the model. It is not the ID you requested; do not compare them. |
+| `coverage` | `systemone` only, and only for a model that reports it: `all`, or `partial` (also `partial_coverage: true`) when the text was too long to be covered in full. `null` means that nothing was reported, not that the text was covered. `decisions` always gives `null`. |
+| `response_model` | The service's own name for the model. It can differ from the ID you requested; do not compare them. |
 
-Confirmed for this skill: the `answers` shape, `probabilities`, the selected `choice`, `usage` and `coverage`. Everything else inside an answer is passed through as returned. An answer may carry further fields; treat any field not listed here as optional and unexplained.
+Confirmed for this skill: the `answers` shape, `probabilities`, the selected `choice` and `usage`. Everything else inside an answer is passed through as returned. An answer may carry further fields; treat any field not listed here as optional and unexplained.
 
-Report probabilities as probabilities. Do not turn 0.55 into "yes" without saying so. When `partial_coverage` is true, tell the user the answer rests on partial coverage of a very long input and that the request was still billed. The `decisions` route reports no coverage, so use `systemone` when the text may be very long; shortening or splitting the text is a new billable request that needs a new approval.
+Report probabilities as probabilities. Do not turn 0.55 into "yes" without saying so. When `partial_coverage` is true, tell the user the answer rests on partial coverage of a very long input and that the request was still billed. Not every model reports coverage. When `coverage` is `null`, tell the user that it is unknown whether a very long text was read in full. Shortening or splitting the text is a new billable request that needs a new approval.
 
 ## Pitfalls
 

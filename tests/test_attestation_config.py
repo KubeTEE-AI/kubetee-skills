@@ -844,3 +844,26 @@ def test_the_config_step_is_optional_and_never_fails_a_passed_audit():
     assert "it is not, by itself, evidence of a problem" in skill
     assert "## 9b. Optional: read the verified gateway configuration" in runbook
     assert "It does not turn a passed audit into a failed one" in runbook
+
+
+def test_documents_name_the_release_whose_config_step_fails_for_everyone():
+    package = SCRIPT_DIR.parent
+    skill = " ".join((package / "SKILL.md").read_text(encoding="utf-8").split())
+    runbook = " ".join(
+        (package / "references" / "verification-runbook.md").read_text(encoding="utf-8").split()
+    )
+    message = (
+        "error: CONFIG NOT VERIFIED: the pinned litellm startup argv is not one this version "
+        "reviewed; install a version of this skill that reviewed this release"
+    )
+    helper = (SCRIPT_DIR / "attestation_audit.py").read_text(encoding="utf-8")
+    assert "the pinned litellm startup argv is not one this version reviewed; " in helper
+    for text in (skill, runbook):
+        assert "**Known on 2026-12-28.**" in text and "`1.115.1-kubetee.1`" in text
+        assert message in text
+        assert "`config` fails for every reader" in text
+        assert "cannot be checked with this skill yet" in text
+        # A different failure must not be read as the known one.
+        assert "Any other text after `CONFIG NOT VERIFIED:` is not this case" in text
+    assert "the script contains the lines that read `/etc/litellm/config.yaml`" in runbook
+    assert "the script and contains" not in runbook
