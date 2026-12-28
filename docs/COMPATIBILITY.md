@@ -24,7 +24,7 @@ This file distinguishes source compatibility from an actually published client a
 | `kubetee-attestation-verification` | 0.3.1 | `kubetee.attestation.v2` and the independent KubeTEE verifier | Released | Replaced on the production Skills Hub by 0.4.0 (its catalog sha256 was `6a654f758eb7a450ef59e1e245c4c66a04807ba4eadfa65565fa6ccc8a3a8b80`, source `1b7ea4f`) | Not performed |
 | `kubetee-attestation-verification` | 0.4.0 | `kubetee.attestation.v2`, the independent KubeTEE verifier and the published gateway configuration | Released | Replaced on the production Skills Hub by 0.5.0 (was there since 2026-12-14; its catalog sha256 was `b6ce46e85a6fe7b3ea811aac973915977a337deef641660426448897af6c7e32`, source `e09f3b2`) | Not performed |
 | `kubetee-attestation-verification` | 0.5.0 | `kubetee.attestation.v2`, the independent KubeTEE verifier at `ae5fdbc` (AMD revocation list) and, as an optional step, the published gateway configuration | Released (PolyForm Shield) | On the production Skills Hub since 2026-12-19 (catalog sha256 `9e95f88beea805a222d537cd8cef8917aa0ec2e4c3742a061613bbb4c7390d11`, source `c1f9392`) | Not performed |
-| `kubetee-attestation-verification` | 0.5.1 | `kubetee.attestation.v2`, the independent KubeTEE verifier at `ae5fdbc` (AMD revocation list) and, as an optional step, the published gateway configuration | Source only (`config` reviewed for gateway release `1.115.1-kubetee.1`) | Not submitted | Not performed |
+| `kubetee-attestation-verification` | 0.5.1 | `kubetee.attestation.v2`, the independent KubeTEE verifier at `ae5fdbc` (AMD revocation list) and, as an optional step, the published gateway configuration | Source only (`config` reviewed for the startup arguments since gateway release `1.115.1-kubetee.1`) | Not submitted | Not performed |
 | `kubetee-video-generation` | 0.1.0 | OpenAI-style videos API (create, poll, download) | Released | Replaced on the production Skills Hub by 0.1.2 (was there since 2026-12-11) | Not performed |
 | `kubetee-video-generation` | 0.1.1 | OpenAI-style videos API (create, poll, download) | Superseded by 0.1.2 | Not published | Not performed |
 | `kubetee-video-generation` | 0.1.2 | OpenAI-style videos API (create, poll, download) | Released | Replaced on the production Skills Hub by 0.1.3 (its catalog sha256 was `89ec7500b6404872764d317410cf0dfadc0af01c9b770b37a4ac0a037840d8e0`, source `1b7ea4f`) | Not performed |
@@ -234,9 +234,9 @@ The packages still name no model; the two names above are in this file only.
 
 Nothing here is on the Hub yet.
 
-- Attestation 0.5.1 reviewed the startup arguments of gateway release
-  `1.115.1-kubetee.1`, which runs now. With 0.5.0 the optional `config` step
-  ends with `CONFIG NOT VERIFIED` on that release; the hardware audit, steps
+- Attestation 0.5.1 reviewed the startup arguments that the gateway has since
+  release `1.115.1-kubetee.1`. With 0.5.0 the optional `config` step ends with
+  `CONFIG NOT VERIFIED` on that release and later; the hardware audit, steps
   1-6, passes with both. The digest of the earlier startup arguments is
   dropped, because the production gateway no longer runs it. The helper also
   compares the LiteLLM version of the image before its overlay number, which
