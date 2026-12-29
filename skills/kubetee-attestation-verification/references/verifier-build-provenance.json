@@ -1,12 +1,12 @@
 {
   "schema": "kubetee.verifier-build-provenance/2",
   "upstream_url": "https://github.com/KubeTEE-AI/kubetee-attestation-verifier",
-  "upstream_commit": "ae5fdbc9da2729111931e1225b03af8083f4aea9",
-  "upstream_license": "Apache-2.0",
+  "upstream_commit": "9fea1c264d79be0d3d225a3b81b801b9b95214ba",
+  "upstream_license": "PolyForm-Shield-1.0.0",
   "upstream_license_path": "LICENSE",
-  "upstream_cargo_toml_sha256": "791c9c4cf07f52fa36a10f61fc227152fcda25980b12230c78384d13cd45388a",
+  "upstream_cargo_toml_sha256": "35c9c4a7c14e419a32687ad1f137ec754d8c1bc11238b026f9b586b47660b9ca",
   "upstream_cargo_lock_present": true,
-  "upstream_cargo_lock_sha256": "8e2de357c33e41a1e0d9821aaa5e965fb77514d7185b7f778fef610458e09551",
+  "upstream_cargo_lock_sha256": "22d1b90b900453a4dd1df2250924b8d522bfaa658ed8ae8a9ef66618d7c29323",
   "build": {
     "command": "cargo build --release --locked",
     "lock": "Cargo.lock of the pinned commit, checked by SHA-256 before the build",
