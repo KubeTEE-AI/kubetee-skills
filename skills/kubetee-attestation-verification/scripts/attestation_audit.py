@@ -143,6 +143,9 @@ REQUIRED_CHECKS = frozenset(
     }
 )
 ABSENT_EAR = "SKIP trustee-ear optional appraisal absent"
+# The verifier ran without an EAR policy on evidence that carries a token: it
+# checked nothing about that token, and neither does this helper.
+UNCHECKED_EAR = "SKIP trustee-ear token present, not checked: no policy given"
 SNP_ONLY_REGISTRY_SKIP = "SKIP registry-match (no TDX backend relay in this SNP envelope)"
 # Every check and SKIP name the pinned verifier prints. Only these names are
 # ever repeated in an error message; any other text from a report is not.
@@ -150,7 +153,13 @@ KNOWN_CHECK_NAMES = REQUIRED_CHECKS | {
     "trustee-ear",
     "registry-match",
     "tdx-machine-identity",
+    "backend-deployment-config",
 }
+# The InitData compared with HOST_DATA inside the signed report. Verifiers
+# before the pin printed another text for a comparison with an unsigned copy.
+DEPLOYMENT_CONFIG_PASS = (
+    "PASS deployment-config sha384(vm_config.initdata_toml)[..32] is HOST_DATA of the SNP report"
+)
 # The pinned verifier's exact PASS lines for the checks whose values the helper
 # binds to the captured documents (lib.rs verify). A u64 has at most 20 digits.
 _U64 = r"(0|[1-9][0-9]{0,19})"
@@ -1145,12 +1154,14 @@ def _validate_ear_policy(
     ear_jwks: Any,
     ear_issuer: str | None,
     ear_profile: str | None,
-) -> None:
+) -> bool:
+    """Whether the caller gave an EAR policy. A partial one is an error, never none."""
+
     supplied = any(value is not None for value in (ear_jwks, ear_issuer, ear_profile))
+    if not supplied:
+        return False
     if not ear_present:
-        if supplied:
-            raise AuditError("EAR policy inputs require evidence with an EAR")
-        return
+        raise AuditError("EAR policy inputs require evidence with an EAR")
     keys = ear_jwks.get("keys") if isinstance(ear_jwks, dict) else None
     if (
         not isinstance(keys, list)
@@ -1161,6 +1172,7 @@ def _validate_ear_policy(
     for label, value in (("issuer", ear_issuer), ("profile", ear_profile)):
         if not isinstance(value, str) or not value or value.strip() != value:
             raise AuditError(f"EAR policy requires an exact nonempty {label}")
+    return True
 
 
 def _check_label(name: str) -> str:
@@ -1172,6 +1184,7 @@ def _check_label(name: str) -> str:
 # Checks whose whole PASS line is pinned, as an exact line or a pattern.
 EXACT_PASS_LINES: dict[str, str] = {
     "amd-signing-key": AMD_SIGNING_KEY_PASS,
+    "deployment-config": DEPLOYMENT_CONFIG_PASS,
     "reference-signature": REFERENCE_SIGNATURE_PASS,
     "registry-signature": REGISTRY_SIGNATURE_PASS,
     "snp-vmpl": VMPL_PASS,
@@ -1202,7 +1215,7 @@ def check_verdict(
         raise AuditError("verifier output must be text")
     if type(ear_present) is not bool:
         raise AuditError("ear_present must be the explicit evidence guard result")
-    _validate_ear_policy(ear_present, ear_jwks, ear_issuer, ear_profile)
+    ear_policy = _validate_ear_policy(ear_present, ear_jwks, ear_issuer, ear_profile)
     passed: set[str] = set()
     verdicts: list[str] = []
     ear_outcomes: list[str] = []
@@ -1248,7 +1261,7 @@ def check_verdict(
                 raise AuditError(f"duplicate PASS check {_check_label(name)}")
             passed.add(name)
             continue
-        if line == ABSENT_EAR:
+        if line in (ABSENT_EAR, UNCHECKED_EAR):
             ear_outcomes.append(line)
             continue
         if line == SNP_ONLY_REGISTRY_SKIP:
@@ -1273,9 +1286,15 @@ def check_verdict(
     expected_ear_count = 1
     if len(ear_outcomes) != expected_ear_count:
         raise AuditError("trustee-ear must have exactly one outcome matching the evidence")
-    if ear_present:
+    if ear_policy:
         if PRESENT_EAR_PASS_RE.fullmatch(ear_outcomes[0]) is None:
-            raise AuditError("trustee-ear PASS is required when evidence contains an EAR")
+            raise AuditError("trustee-ear PASS is required when an EAR policy is given")
+    elif ear_present:
+        if ear_outcomes != [UNCHECKED_EAR]:
+            raise AuditError(
+                "trustee-ear must be the exact not-checked SKIP when evidence contains an EAR "
+                "and no EAR policy is given"
+            )
     elif ear_outcomes != [ABSENT_EAR]:
         raise AuditError("trustee-ear absent SKIP is required only when evidence has no EAR")
     if registry_skips != 1:

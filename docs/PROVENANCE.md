@@ -27,9 +27,9 @@ Packages reference public source and public verifier repositories by URL rather 
 
 The attestation package builds
 `https://github.com/KubeTEE-AI/kubetee-attestation-verifier` at commit
-`ae5fdbc9da2729111931e1225b03af8083f4aea9`. That commit carries its own
+`9fea1c264d79be0d3d225a3b81b801b9b95214ba`. That commit carries its own
 `Cargo.lock` (SHA-256
-`8e2de357c33e41a1e0d9821aaa5e965fb77514d7185b7f778fef610458e09551`), so the
+`22d1b90b900453a4dd1df2250924b8d522bfaa658ed8ae8a9ef66618d7c29323`), so the
 commit fixes the source, the manifests and the resolved dependencies. The
 package no longer ships `verifier-Cargo.lock`: versions up to 0.4.0 carried a
 Cargo-generated lock because the commits they pinned had none. A
@@ -38,8 +38,10 @@ observed on rustc/cargo 1.97.1. The commit, the manifest and lock digests and
 the build-use contract are recorded in
 `skills/kubetee-attestation-verification/references/verifier-build-provenance.json`.
 
-The upstream verifier and workspace members are Apache-2.0 licensed, from its
-[`LICENSE` at the pinned commit](https://github.com/KubeTEE-AI/kubetee-attestation-verifier/blob/ae5fdbc9da2729111931e1225b03af8083f4aea9/LICENSE).
+The upstream verifier and workspace members are licensed under the PolyForm
+Shield License 1.0.0 (copyright KubeTEE AI LTD), from its
+[`LICENSE` at the pinned commit](https://github.com/KubeTEE-AI/kubetee-attestation-verifier/blob/9fea1c264d79be0d3d225a3b81b801b9b95214ba/LICENSE).
+The verifier commits pinned by package versions up to 0.5.1 are Apache-2.0.
 The package references that source by URL and does not vendor it.
 
 ## Modification policy

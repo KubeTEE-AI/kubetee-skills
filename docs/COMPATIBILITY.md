@@ -13,8 +13,8 @@ This file distinguishes source compatibility from an actually published client a
 | `kubetee-model-discovery` | 0.1.0 | Client-scoped LiteLLM model list | Released | Replaced on the production Skills Hub by 0.1.1 | Not performed |
 | `kubetee-model-discovery` | 0.1.1 | Client-scoped LiteLLM model list | Released | Replaced on the production Skills Hub by 0.2.0 | Not performed |
 | `kubetee-model-discovery` | 0.2.0 | Client-scoped LiteLLM model list | Released | Replaced on the production Skills Hub by 0.2.1 (its catalog sha256 was `4bc86b0cf7d0f5966a5331020e4401b87549a49ae7a9f3a70664e202b094056a`, source `1b7ea4f`) | Not performed |
-| `kubetee-model-discovery` | 0.2.1 | Client-scoped LiteLLM model list | Released (PolyForm Shield) | On the production Skills Hub since 2026-12-19 (catalog sha256 `80ea957eba8fd22797248339c06931668795b5fe7ff5828c4123225f99935117`, source `c1f9392`) | Not performed |
-| `kubetee-model-discovery` | 0.2.2 | Client-scoped LiteLLM model list | Source only (auto routing, TEE wording, modes and routes) | Not submitted | Not performed |
+| `kubetee-model-discovery` | 0.2.1 | Client-scoped LiteLLM model list | Released (PolyForm Shield) | Replaced on the production Skills Hub by 0.2.2 (was there since 2026-12-19; its catalog sha256 was `80ea957eba8fd22797248339c06931668795b5fe7ff5828c4123225f99935117`, source `c1f9392`) | Not performed |
+| `kubetee-model-discovery` | 0.2.2 | Client-scoped LiteLLM model list | Released (PolyForm Shield; auto routing, TEE wording, modes and routes) | On the production Skills Hub since 2026-12-28 (catalog sha256 `d372e969136b07d6e45ed832a6736ca83df18dcb0a8bbf00106512042e80b975`, source `901bf3a`) | Not performed |
 | `kubetee-request-troubleshooting` | 0.1.0 | LiteLLM chat completion and streaming diagnostics | Released | Replaced on the production Skills Hub by 0.1.1 | Not performed |
 | `kubetee-request-troubleshooting` | 0.1.1 | LiteLLM chat completion and streaming diagnostics | Released | Replaced on the production Skills Hub by 0.2.0 | Not performed |
 | `kubetee-request-troubleshooting` | 0.2.0 | LiteLLM chat completion and streaming diagnostics | Released | Replaced on the production Skills Hub by 0.2.1 (its catalog sha256 was `0d86510dfead0359a29e83e728f1192ce30f064529e8051b44644f9e6fb06f0b`, source `1b7ea4f`) | Not performed |
@@ -23,8 +23,9 @@ This file distinguishes source compatibility from an actually published client a
 | `kubetee-attestation-verification` | 0.3.0 | `kubetee.attestation.v2` and the independent KubeTEE verifier | Released | Replaced on the production Skills Hub by 0.3.1 | Not performed |
 | `kubetee-attestation-verification` | 0.3.1 | `kubetee.attestation.v2` and the independent KubeTEE verifier | Released | Replaced on the production Skills Hub by 0.4.0 (its catalog sha256 was `6a654f758eb7a450ef59e1e245c4c66a04807ba4eadfa65565fa6ccc8a3a8b80`, source `1b7ea4f`) | Not performed |
 | `kubetee-attestation-verification` | 0.4.0 | `kubetee.attestation.v2`, the independent KubeTEE verifier and the published gateway configuration | Released | Replaced on the production Skills Hub by 0.5.0 (was there since 2026-12-14; its catalog sha256 was `b6ce46e85a6fe7b3ea811aac973915977a337deef641660426448897af6c7e32`, source `e09f3b2`) | Not performed |
-| `kubetee-attestation-verification` | 0.5.0 | `kubetee.attestation.v2`, the independent KubeTEE verifier at `ae5fdbc` (AMD revocation list) and, as an optional step, the published gateway configuration | Released (PolyForm Shield) | On the production Skills Hub since 2026-12-19 (catalog sha256 `9e95f88beea805a222d537cd8cef8917aa0ec2e4c3742a061613bbb4c7390d11`, source `c1f9392`) | Not performed |
-| `kubetee-attestation-verification` | 0.5.1 | `kubetee.attestation.v2`, the independent KubeTEE verifier at `ae5fdbc` (AMD revocation list) and, as an optional step, the published gateway configuration | Source only (`config` reviewed for the startup arguments since gateway release `1.115.1-kubetee.1`) | Not submitted | Not performed |
+| `kubetee-attestation-verification` | 0.5.0 | `kubetee.attestation.v2`, the independent KubeTEE verifier at `ae5fdbc` (AMD revocation list) and, as an optional step, the published gateway configuration | Released (PolyForm Shield) | Replaced on the production Skills Hub by 0.5.1 (was there since 2026-12-19; its catalog sha256 was `9e95f88beea805a222d537cd8cef8917aa0ec2e4c3742a061613bbb4c7390d11`, source `c1f9392`) | Not performed |
+| `kubetee-attestation-verification` | 0.5.1 | `kubetee.attestation.v2`, the independent KubeTEE verifier at `ae5fdbc` (AMD revocation list) and, as an optional step, the published gateway configuration | Released (PolyForm Shield; `config` reviewed for the startup arguments since gateway release `1.115.1-kubetee.1`) | On the production Skills Hub since 2026-12-28 (catalog sha256 `8757012cd03296b90c49ffbd488bd21dd90ec0c9963c800ab61de0f1d762713b`, source `8896a21`) | Not performed |
+| `kubetee-attestation-verification` | 0.5.2 | `kubetee.attestation.v2`, the independent KubeTEE verifier at `9fea1c2` and, as an optional step, the published gateway configuration | Source only (current verifier) | Not submitted | Not performed |
 | `kubetee-video-generation` | 0.1.0 | OpenAI-style videos API (create, poll, download) | Released | Replaced on the production Skills Hub by 0.1.2 (was there since 2026-12-11) | Not performed |
 | `kubetee-video-generation` | 0.1.1 | OpenAI-style videos API (create, poll, download) | Superseded by 0.1.2 | Not published | Not performed |
 | `kubetee-video-generation` | 0.1.2 | OpenAI-style videos API (create, poll, download) | Released | Replaced on the production Skills Hub by 0.1.3 (its catalog sha256 was `89ec7500b6404872764d317410cf0dfadc0af01c9b770b37a4ac0a037840d8e0`, source `1b7ea4f`) | Not performed |
@@ -32,13 +33,13 @@ This file distinguishes source compatibility from an actually published client a
 | `kubetee-image-generation` | 0.1.0 | OpenAI-style image generation and edit API | Released | Replaced on the production Skills Hub by 0.1.2 (was there since 2026-12-11) | Not performed |
 | `kubetee-image-generation` | 0.1.1 | OpenAI-style image generation and edit API | Superseded by 0.1.2 | Not published | Not performed |
 | `kubetee-image-generation` | 0.1.2 | OpenAI-style image generation and edit API | Released | Replaced on the production Skills Hub by 0.1.3 (its catalog sha256 was `8e4e9bf14c1dc96c518e69f44aca7f374f9877b73d0dfa6d68dc25fe184c270f`, source `1b7ea4f`) | Not performed |
-| `kubetee-image-generation` | 0.1.3 | OpenAI-style image generation and edit API | Released (PolyForm Shield) | On the production Skills Hub since 2026-12-19 (catalog sha256 `cf5c70d497498dcbc849db6cad44588beda81ace0905c1668038cf593444822b`, source `c1f9392`) | Not performed |
-| `kubetee-image-generation` | 0.1.4 | OpenAI-style image generation and edit API | Source only (several listed models) | Not submitted | Not performed |
+| `kubetee-image-generation` | 0.1.3 | OpenAI-style image generation and edit API | Released (PolyForm Shield) | Replaced on the production Skills Hub by 0.1.4 (was there since 2026-12-19; its catalog sha256 was `cf5c70d497498dcbc849db6cad44588beda81ace0905c1668038cf593444822b`, source `c1f9392`) | Not performed |
+| `kubetee-image-generation` | 0.1.4 | OpenAI-style image generation and edit API | Released (PolyForm Shield; several listed models) | On the production Skills Hub since 2026-12-28 (catalog sha256 `64168e7633f96148f09d25d8316a521baf8385bf40ced028d0c113c48b11dbb6`, source `901bf3a`) | Not performed |
 | `kubetee-decisions` | 0.1.0 | Decision routes `/v1/systemone` and `/v1/decisions` | Released | Replaced on the production Skills Hub by 0.1.2 (was there since 2026-12-11) | Not performed |
 | `kubetee-decisions` | 0.1.1 | Decision routes `/v1/systemone` and `/v1/decisions` | Superseded by 0.1.2 | Not published | Not performed |
 | `kubetee-decisions` | 0.1.2 | Decision routes `/v1/systemone` and `/v1/decisions` | Released | Replaced on the production Skills Hub by 0.1.3 (its catalog sha256 was `f2ee86c1e1e366f80e48a1589f3de0d8eedbdfc409396ef7dff9a6e69530cffe`, source `1b7ea4f`) | Not performed |
-| `kubetee-decisions` | 0.1.3 | Decision routes `/v1/systemone` and `/v1/decisions` | Released (PolyForm Shield) | On the production Skills Hub since 2026-12-19 (catalog sha256 `e2062ad3bee97ffd513a88061952251e8c2681dc0963d693dec8ebc8db953b00`, source `c1f9392`) | Not performed |
-| `kubetee-decisions` | 0.1.4 | Decision routes `/v1/systemone` and `/v1/decisions` | Source only (several listed models) | Not submitted | Not performed |
+| `kubetee-decisions` | 0.1.3 | Decision routes `/v1/systemone` and `/v1/decisions` | Released (PolyForm Shield) | Replaced on the production Skills Hub by 0.1.4 (was there since 2026-12-19; its catalog sha256 was `e2062ad3bee97ffd513a88061952251e8c2681dc0963d693dec8ebc8db953b00`, source `c1f9392`) | Not performed |
+| `kubetee-decisions` | 0.1.4 | Decision routes `/v1/systemone` and `/v1/decisions` | Released (PolyForm Shield; several listed models) | On the production Skills Hub since 2026-12-28 (catalog sha256 `a3d9caee10b3e0fdf1d1fc1852d5803c208756d6f8d95e36d7d8da84981f2a70`, source `901bf3a`) | Not performed |
 
 The first four published versions (`kubetee-gateway-quickstart`,
 `kubetee-model-discovery` and `kubetee-request-troubleshooting` 0.1.0, and
@@ -214,7 +215,7 @@ package.
 
 ## Source changes of 2026-12-23: TEE wording, modes, several models of a kind
 
-Instructions only; no helper changed. Nothing here is on the Hub yet.
+Instructions only; no helper changed. On the Hub since 2026-12-28.
 
 - Model discovery, still 0.2.2 (not submitted before): an ID that ends in
   `-tee` names a model that runs in a TEE, and nothing is claimed for any other
@@ -232,7 +233,7 @@ The packages still name no model; the two names above are in this file only.
 
 ## Source changes of 2026-12-28: corrections after a check against production
 
-Nothing here is on the Hub yet.
+On the Hub since 2026-12-28.
 
 - Attestation 0.5.1 reviewed the startup arguments that the gateway has since
   release `1.115.1-kubetee.1`. With 0.5.0 the optional `config` step ends with
@@ -245,6 +246,26 @@ Nothing here is on the Hub yet.
 - Decisions, instructions only, still 0.1.4 (not submitted before): not every
   model reports `coverage`, on either route. The document said to use
   `systemone` for a very long text; it now says that `null` means unknown.
+
+## Attestation 0.5.2: the current verifier
+
+Not on the Hub yet.
+
+- The verifier pin moves from `ae5fdbc` to `9fea1c2`, with its own
+  `Cargo.lock`. The verifier's licence is now the PolyForm Shield License
+  1.0.0.
+- `deployment-config` compares the InitData document in the evidence with
+  HOST_DATA inside the signed report. The verifier pinned before compared it
+  with an unsigned copy in the same evidence. The text of the line changed, and
+  the helper requires the new text exactly, so a report made by an earlier
+  verifier is refused. A saved capture is still accepted once the new verifier
+  has run on it.
+- Evidence with an EAR token no longer needs an EAR policy. Without one the
+  verifier prints that the token was not checked, and the helper accepts that
+  one line only for evidence that carries a token and only when no policy was
+  given. With a policy the positive line is required, as before.
+- The seventeen required checks, the capture and the state schema are
+  unchanged.
 
 ## Client support boundaries
 

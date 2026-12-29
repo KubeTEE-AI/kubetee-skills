@@ -4,7 +4,7 @@ description: Audit public KubeTEE AMD SEV-SNP v2 attestation evidence.
 license: PolyForm-Shield-1.0.0
 metadata:
   author: KubeTEE-AI
-  version: "0.5.1"
+  version: "0.5.2"
 compatibility: Python 3.10+ on POSIX with TLS 1.3; Rust 1.88+; source-built verifier
 allowed-tools: Read, Glob, Grep
 permissions:
@@ -62,12 +62,12 @@ authenticity, live service benchmarking, or gateway administration.
 
 Verifier source:
 `https://github.com/KubeTEE-AI/kubetee-attestation-verifier` at commit
-`ae5fdbc9da2729111931e1225b03af8083f4aea9`.
+`9fea1c264d79be0d3d225a3b81b801b9b95214ba`.
 The pinned commit carries its own Cargo.lock, so the commit fixes the
 verifier source, its manifests and the resolved dependency versions and
 checksums; this package ships no lock. After verifying the exact source HEAD,
 check that the lock in the clone has SHA-256
-`8e2de357c33e41a1e0d9821aaa5e965fb77514d7185b7f778fef610458e09551`, and
+`22d1b90b900453a4dd1df2250924b8d522bfaa658ed8ae8a9ef66618d7c29323`, and
 only then run `cargo build --release --locked`. The build metadata is in
 `references/verifier-build-provenance.json`. Do not pipe a remote script into a
 shell or substitute another verifier version.
@@ -134,8 +134,9 @@ one call is gone in the next.
    hint. Require the verifier process's actual exit code 0 in its separate
    shell tool result before any helper verdict or acceptance command. Run the
    runbook's `ear_token` check first: it prints whether `appraisal.ear_token`
-   is present, which selects the verifier command. The verifier makes one
-   network request here, or two if AMD answers the first with 429 Too Many
+   is present. With a token and a separately pinned policy for it, run the
+   verifier command that takes the policy; otherwise run the one without. The
+   verifier makes one network request here, or two if AMD answers the first with 429 Too Many
    Requests (it then waits the `Retry-After` time, at most 30 seconds, and
    tries once more): it fetches AMD's certificate revocation list from
    `https://kdsintf.amd.com/vcek/v1/<product>/crl` and checks it against the
@@ -219,19 +220,29 @@ one call is gone in the next.
 (runbook step 8), one overall `VERDICT PASS`, no FAIL or unexpected/duplicate
 status, an exact allowlisted SNP CHIP_ID PASS, the exact `tls-key-custody`,
 `registry-signature`, guest-policy, VMPL, TCB and anti-rollback PASS lines, the
-AMD lines of a VCEK-signed report (`amd-chain`, `amd-signing-key` and an
-`amd-revocation` line for the same product whose validity window contains the
+`deployment-config` line, the AMD lines of a VCEK-signed report (`amd-chain`,
+`amd-signing-key` and an `amd-revocation` line for the same product whose validity window contains the
 time the helper runs), and the guarded SNP-only registry SKIP. A missing matching active registry record
 is a rejection, not an unavailable-registry evidence gap. Errors repeat a check
 name only when the pinned verifier prints it; no other report or document text
 is echoed.
 
-For a present `appraisal.ear_token`, provide the same separately pinned nonempty
-JWKS and exact nonempty issuer/profile to both the verifier and helper. The
-report must contain the pinned source's exact positive ES256 EAR shape. Without
-that appraisal field, only the exact absent-EAR SKIP is valid and EAR policy
-inputs are rejected. Python neither verifies an EAR signature nor performs
-appraisal; the pinned verifier is the authority.
+`appraisal.ear_token` is an optional extra token next to the hardware report.
+The helper accepts exactly one `trustee-ear` line per report:
+
+- **Token present, policy given.** Provide the same separately pinned nonempty
+  JWKS and exact nonempty issuer/profile to both the verifier and helper. The
+  report must contain the pinned source's exact positive ES256 EAR shape.
+- **Token present, no policy given** to either. The report must contain the
+  exact SKIP that says the token was not checked. The seventeen checks do not
+  depend on the token, so `verdict` and `accept` can pass; tell the user that
+  the token was not checked, and never describe it as verified.
+- **No token.** Only the exact absent-EAR SKIP is valid and EAR policy inputs
+  are rejected.
+
+A policy given to only one of the two, or an incomplete one, is rejected.
+Python neither verifies an EAR signature nor performs appraisal; the pinned
+verifier is the authority.
 
 ## Persistent-state contract
 
@@ -289,13 +300,27 @@ the LiteLLM version of the image before its overlay number, which starts again
 with a new LiteLLM version. The verifier pin, the capture and the state schema
 are unchanged.
 
+Version 0.5.2 pins verifier `9fea1c2`. `deployment-config` now compares the
+InitData document that the evidence carries with HOST_DATA inside the signed
+report, and the helper requires that exact line. The verifier pinned before
+compared the document with `vm_config.host_data`, an unsigned copy in the same
+evidence, so its PASS did not cover the text of that document; the launch
+measurement and HOST_DATA were compared with the signed reference then too. A
+report made by an earlier verifier is refused: run the verifier again. Evidence
+with an EAR token no longer needs a policy: without one the token is reported
+as not checked. The seventeen checks, the capture and the state schema are
+unchanged. The verifier also has a new `verify-headers` command, for evidence
+in the response headers of a request; this skill does not run it. The
+verifier's licence is now the PolyForm Shield License 1.0.0.
+
 ## What a complete PASS does and does not prove
 
 At the pinned source's documented scope, PASS covers the AMD certificate chain
 and report signature, by a VCEK; AMD's certificate revocation list for that
 chain, signed by the AMD root key built into the verifier and current, which
-lists neither the root nor the intermediate key; v2 quote binding of caller nonce, measurement,
-InitData/deployment configuration and keyset; signed SNP measurement/reference
+lists neither the root nor the intermediate key; v2 quote binding of caller
+nonce, measurement and keyset; the InitData document in the evidence, whose SHA-384 (first 32
+bytes) is HOST_DATA of that signed report; signed SNP measurement/reference
 and registry history, each with a verified Ed25519 signature and a version at
 or above the saved floor; an active reference already valid at verification
 time; active SNP `CHIP_ID` reference policy; a guest policy equal to the

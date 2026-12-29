@@ -58,11 +58,19 @@ capture made with 0.3.0 or later is still accepted. The pinned verifier also
 has a `verify-backend` command for backend evidence; no step of this runbook
 runs it.
 
+Version 0.5.2 pins verifier `9fea1c2`. `deployment-config` now compares the
+InitData document in the evidence with HOST_DATA inside the signed report,
+where the verifier pinned before used an unsigned copy, and step 8 requires
+that exact line: a report made by an earlier verifier is refused. Evidence with
+an EAR token no longer needs an EAR policy (step 7). The seventeen checks, the
+capture and the state schema are unchanged, and a capture made with 0.3.0 or
+later is still accepted. No step runs the verifier's `verify-headers` command.
+
 ## 1. Obtain and build the reviewed source pin
 
 There is no installer or prebuilt release in this contract.
 The pinned commit carries its own `Cargo.lock`
-(commit `ae5fdbc9da2729111931e1225b03af8083f4aea9`), so the commit fixes both
+(commit `9fea1c264d79be0d3d225a3b81b801b9b95214ba`), so the commit fixes both
 the verifier source and the resolved crate versions and checksums. Nothing is
 copied into the source tree. As a second check that does not depend on Git,
 verify the SHA-256 of that lock before building.
@@ -80,11 +88,11 @@ git clone https://github.com/KubeTEE-AI/kubetee-attestation-verifier.git "$WORK/
 ```
 
 ```sh
-git -C "$WORK/verifier-src" checkout --detach ae5fdbc9da2729111931e1225b03af8083f4aea9
+git -C "$WORK/verifier-src" checkout --detach 9fea1c264d79be0d3d225a3b81b801b9b95214ba
 ```
 
 ```sh
-test "$(git -C "$WORK/verifier-src" rev-parse HEAD)" = "ae5fdbc9da2729111931e1225b03af8083f4aea9"
+test "$(git -C "$WORK/verifier-src" rev-parse HEAD)" = "9fea1c264d79be0d3d225a3b81b801b9b95214ba"
 ```
 
 ```sh
@@ -92,7 +100,7 @@ test -f "$WORK/verifier-src/Cargo.lock"
 ```
 
 ```sh
-python3 -c 'import hashlib,pathlib,sys; actual=hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest(); print(actual); sys.exit(actual != "8e2de357c33e41a1e0d9821aaa5e965fb77514d7185b7f778fef610458e09551")' "$WORK/verifier-src/Cargo.lock"
+python3 -c 'import hashlib,pathlib,sys; actual=hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest(); print(actual); sys.exit(actual != "22d1b90b900453a4dd1df2250924b8d522bfaa658ed8ae8a9ef66618d7c29323")' "$WORK/verifier-src/Cargo.lock"
 ```
 
 ```sh
@@ -123,7 +131,7 @@ call, with the literal path.
 
 Require the HEAD check and the lock-present check to exit 0. Require the
 Python SHA-256 command to print exactly
-`8e2de357c33e41a1e0d9821aaa5e965fb77514d7185b7f778fef610458e09551`
+`22d1b90b900453a4dd1df2250924b8d522bfaa658ed8ae8a9ef66618d7c29323`
 and exit 0; Python 3 is already a prerequisite, so no platform-specific checksum
 CLI is assumed. Never build if either identity check fails.
 
@@ -403,9 +411,9 @@ To run this step with no network, obtain that list beforehand and add
 `--amd-crl /caller/fetched/product.crl` to the command below. The verifier
 checks the file the same way, so a wrong or stale file fails.
 
-First find out whether the evidence carries an EAR token, because that selects
-the command. This prints `ear_token present` or `ear_token absent`, by the same
-rule as the guard (the key `ear_token` inside an `appraisal` object):
+First find out whether the evidence carries an EAR token, because a token can
+be checked only by the second command below. This prints `ear_token present` or
+`ear_token absent`, by the same rule as the guard (the key `ear_token` inside an `appraisal` object):
 
 ```sh
 python3 -c 'import json,sys; a=json.load(open(sys.argv[1],encoding="utf-8")).get("appraisal"); print("ear_token present" if isinstance(a,dict) and "ear_token" in a else "ear_token absent")' "$RUN/evidence.json"
@@ -436,7 +444,17 @@ nonzero exit. A Python report parser cannot turn a failed verifier process into
 a successful attestation.
 
 If the check above printed `ear_token absent`, use that command unchanged. If
-it printed `ear_token present`, first pin an Attestation Service JWKS independently and
+it printed `ear_token present` and you have no policy for the token, use that
+command unchanged too: the token is then not checked, and the report says so in
+exactly this line:
+
+```text
+SKIP trustee-ear token present, not checked: no policy given
+```
+
+The seventeen checks of step 8 do not depend on the token, so the audit can
+still pass; tell the user that the token was not checked. To have it checked,
+first pin an Attestation Service JWKS independently and
 select exact issuer/profile values. Require the bounded JWKS to be valid strict
 JSON with a nonempty object `keys` list, and both strings to be nonempty. Supply
 the same pins to the verifier:
@@ -472,8 +490,10 @@ CHIP_ID/launch-measurement checks.
 
 For absent EAR, only exact `SKIP trustee-ear optional appraisal absent` is
 valid and no EAR policy inputs are accepted. A present EAR requires the exact
-positive line instead. Duplicate/malformed SKIPs, policy supplied for absent
-EAR, or absent/mismatched evidence-versus-report EAR conditions reject.
+positive line when you give the policy, and the exact not-checked line when you
+give none. Duplicate/malformed SKIPs, policy supplied for absent EAR, a policy
+given to the verifier but not to the helper or the reverse, or
+absent/mismatched evidence-versus-report EAR conditions reject.
 
 **TLS-key custody.** With the pinned verifier, `--tls-leaf` makes
 `tls-key-custody` required; an unreadable leaf path is an error (exit 2), not a
@@ -510,8 +530,8 @@ python3 scripts/attestation_audit.py verdict \
   --report "$RUN/verdict.txt"
 ```
 
-For present EAR, append the same three values used by the verifier, with the
-pinned JWKS path as the value of `--ear-jwks`:
+If you gave the verifier an EAR policy, append the same three values, with the
+pinned JWKS path as the value of `--ear-jwks`; if not, append nothing:
 
 ```sh
 --ear-jwks /caller/pinned/as-jwks.json --ear-issuer "$EAR_ISSUER" --ear-profile "$EAR_PROFILE"
@@ -582,6 +602,16 @@ The `amd-signing-key` line must be exactly:
 ```text
 PASS amd-signing-key VCEK (accepted: VCEK)
 ```
+
+The `deployment-config` line must be exactly:
+
+```text
+PASS deployment-config sha384(vm_config.initdata_toml)[..32] is HOST_DATA of the SNP report
+```
+
+It means that the InitData document in the evidence is the one the guest was
+launched with. The verifier also refuses evidence whose own
+`vm_config.host_data` differs from the report's.
 
 The `amd-revocation` line must name the product of the `amd-chain` line, and
 its `thisUpdate` to `nextUpdate` window must contain the time `verdict` or
@@ -664,7 +694,7 @@ python3 scripts/attestation_audit.py accept "$STATE" \
   --report "$RUN/verdict.txt"
 ```
 
-For present EAR, append the identical three EAR policy arguments used in steps
+If you gave an EAR policy, append the identical three arguments used in steps
 7-8. On success the helper records accepted timestamp, request nonce, signed
 registry and reference versions, and SHA-256 of exact request/evidence/reference/registry/
 TLS leaf/report bytes (the leaf as `tls_leaf_sha256`). The accepted timestamp
@@ -738,8 +768,8 @@ state.
 This step is optional. The audit's result is sections 7-9 of this runbook
 (verifier exit 0, `verdict` and `accept`; procedure steps 5-6 in `SKILL.md`); this step adds a configuration check next to it and
 never changes it. Run it only after verifier exit 0 (Gate 1) and a successful
-`verdict`, with the same inputs (append the same EAR arguments when EAR is
-present):
+`verdict`, with the same inputs (append the same EAR arguments when you gave an
+EAR policy):
 
 ```sh
 python3 scripts/attestation_audit.py config \
