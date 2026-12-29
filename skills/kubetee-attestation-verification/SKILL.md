@@ -235,12 +235,15 @@ The helper accepts exactly one `trustee-ear` line per report:
   report must contain the pinned source's exact positive ES256 EAR shape.
 - **Token present, no policy given** to either. The report must contain the
   exact SKIP that says the token was not checked. The seventeen checks do not
-  depend on the token, so `verdict` and `accept` can pass; tell the user that
-  the token was not checked, and never describe it as verified.
+  depend on the token, so `verdict` and `accept` can pass. Both then also print
+  `NOTE trustee-ear token present, not checked: no EAR policy was given`; tell
+  the user that the token was not checked, and never describe it as verified.
 - **No token.** Only the exact absent-EAR SKIP is valid and EAR policy inputs
   are rejected.
 
-A policy given to only one of the two, or an incomplete one, is rejected.
+The verifier ignores a policy when the evidence has no token, and its report
+then passes. To require a checked token, give the policy to the helper too: it
+rejects evidence without one. An incomplete policy is always rejected.
 Python neither verifies an EAR signature nor performs appraisal; the pinned
 verifier is the authority.
 
@@ -306,9 +309,9 @@ report, and the helper requires that exact line. The verifier pinned before
 compared the document with `vm_config.host_data`, an unsigned copy in the same
 evidence, so its PASS did not cover the text of that document; the launch
 measurement and HOST_DATA were compared with the signed reference then too. A
-report made by an earlier verifier is refused: run the verifier again. Evidence
-with an EAR token no longer needs a policy: without one the token is reported
-as not checked. The seventeen checks, the capture and the state schema are
+report made by an earlier pinned verifier is refused: run the verifier again.
+Evidence with an EAR token no longer needs a policy: without one the token is
+reported as not checked. The seventeen checks, the capture and the state schema are
 unchanged. The verifier also has a new `verify-headers` command, for evidence
 in the response headers of a request; this skill does not run it. The
 verifier's licence is now the PolyForm Shield License 1.0.0.

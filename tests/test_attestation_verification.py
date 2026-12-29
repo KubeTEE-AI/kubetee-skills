@@ -229,11 +229,22 @@ def assert_rejected(change, **kwargs):
         validate_evidence(evidence, **arguments)
 
 
+# Checks whose PASS line the pinned verifier prints as one fixed text.
+FIXED_PASS_LINES = {
+    "protocol-label": "PASS protocol-label report_data_input = kubetee.attestation.v2",
+    "request-binding": (
+        "PASS request-binding report_data = SHA-384(tag||framed(pkix,nonce,context))||16-zeros"
+    ),
+    "key-possession": "PASS key-possession spki-pin+ecdsa-p256-over-quote-report-data",
+}
+
+
 def healthy_report(*, registry_version=7, reference_version=REFERENCE_VERSION):
     """The pinned verifier's PASS report for a capture of these document versions."""
 
     tcb = " ".join(f"{name}={REPORTED_TCB[name]}" for name in TCB_NAMES)
     exact = {
+        **FIXED_PASS_LINES,
         "amd-chain": AMD_CHAIN_PASS,
         "amd-signing-key": AMD_SIGNING_KEY_PASS,
         "amd-revocation": AMD_REVOCATION_PASS,
@@ -263,7 +274,7 @@ def healthy_report(*, registry_version=7, reference_version=REFERENCE_VERSION):
         ),
         "tls-key-custody": TLS_KEY_CUSTODY_PASS,
     }
-    lines = [exact.get(name, f"PASS {name} synthetic reason") for name in REQUIRED_CHECKS]
+    lines = [exact[name] for name in REQUIRED_CHECKS]
     lines.insert(4, "SKIP trustee-ear optional appraisal absent")
     # Pinned-verifier order: the SNP registry SKIP precedes key-possession and
     # tls-key-custody.
@@ -1850,28 +1861,34 @@ def test_ear_presence_argument_is_required_even_for_absent_ear():
         check_verdict(healthy_report(), no_tdx_guard_passed=True)
 
 
-@pytest.mark.parametrize(
-    "policy",
-    [
-        present_policy(ear_jwks=None),
-        present_policy(ear_jwks={}),
-        present_policy(ear_jwks={"keys": []}),
-        present_policy(ear_issuer=None),
-        present_policy(ear_issuer=""),
-        present_policy(ear_issuer=" "),
-        present_policy(ear_profile=None),
-        present_policy(ear_profile=""),
-        present_policy(ear_profile=" "),
-    ],
-)
-def test_present_ear_rejects_missing_or_malformed_pins(policy):
-    with pytest.raises(AuditError, match="EAR policy"):
-        check_verdict(
-            present_ear_report(),
-            no_tdx_guard_passed=True,
-            ear_present=True,
-            **policy,
-        )
+# One or two of the three pins, or a pin with an unusable value.
+BROKEN_POLICIES = [
+    present_policy(ear_jwks=None),
+    present_policy(ear_jwks={}),
+    present_policy(ear_jwks={"keys": []}),
+    present_policy(ear_issuer=None),
+    present_policy(ear_issuer=""),
+    present_policy(ear_issuer=" "),
+    present_policy(ear_profile=None),
+    present_policy(ear_profile=""),
+    present_policy(ear_profile=" "),
+    # One pin alone, also with an empty value, is a policy the caller gave.
+    {"ear_jwks": PINNED_JWKS, "ear_issuer": None, "ear_profile": None},
+    {"ear_jwks": None, "ear_issuer": PINNED_ISSUER, "ear_profile": None},
+    {"ear_jwks": None, "ear_issuer": None, "ear_profile": PINNED_PROFILE},
+    {"ear_jwks": {}, "ear_issuer": None, "ear_profile": None},
+    {"ear_jwks": None, "ear_issuer": "", "ear_profile": None},
+    {"ear_jwks": None, "ear_issuer": None, "ear_profile": ""},
+]
+
+
+@pytest.mark.parametrize("report", ["checked", "unchecked"])
+@pytest.mark.parametrize("policy", BROKEN_POLICIES)
+def test_present_ear_rejects_missing_or_malformed_pins(policy, report):
+    # With the not-checked line, a policy that was dropped here would pass.
+    text = present_ear_report() if report == "checked" else unchecked_ear_report()
+    with pytest.raises(AuditError, match="^EAR policy requires "):
+        check_verdict(text, no_tdx_guard_passed=True, ear_present=True, **policy)
 
 
 def test_ear_report_must_match_evidence_and_duplicate_skips_fail():
@@ -1974,6 +1991,35 @@ def test_deployment_config_pass_requires_the_exact_pinned_verifier_shape(line):
         check_absent(broken)
 
 
+@pytest.mark.parametrize("name", FIXED_PASS_LINES)
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda name, line: f"PASS {name} synthetic reason",
+        lambda name, line: f"PASS {name} NOT actually checked, FAIL",
+        lambda name, line: line + " ",
+        lambda name, line: line + " synthetic",
+        lambda name, line: line[:-1],
+    ],
+    ids=["free-text", "contradiction", "trailing-space", "suffix", "cut"],
+)
+def test_fixed_pass_lines_require_the_exact_pinned_verifier_text(name, change):
+    line = FIXED_PASS_LINES[name]
+    broken = healthy_report().replace(line + "\n", change(name, line) + "\n")
+    with pytest.raises(AuditError, match=f"^{name} has an invalid pinned-verifier PASS shape$"):
+        check_absent(broken)
+
+
+@pytest.mark.parametrize("name", ["tdx-quote", "tdx-evidence-binding", "tdx-machine-identity"])
+def test_a_tdx_check_is_refused_by_name_in_a_gateway_report(name):
+    for line, error in (
+        (f"PASS {name} synthetic", f"^unexpected extra PASS check: {name}$"),
+        (f"SKIP {name} synthetic", f"^unexpected SKIP for {name}$"),
+    ):
+        with pytest.raises(AuditError, match=error):
+            check_absent(healthy_report().replace("VERDICT PASS", line + "\nVERDICT PASS"))
+
+
 @pytest.mark.parametrize(
     ("line", "error"),
     [
@@ -2028,6 +2074,88 @@ def test_accept_takes_an_unchecked_ear_only_from_evidence_that_carries_a_token(t
             assert state.read_bytes() == before
             accepted = audit.accept_audit(state, **accept_paths(inputs), now=NOW)["accepted"]
             assert [entry["nonce"] for entry in accepted] == [FRESH]
+
+
+def ear_capture(tmp_path, leaf, report, *, present_ear=True):
+    """A capture with this report, an initialized state and a pinned JWKS file."""
+
+    capture = tmp_path / "ear-capture"
+    write_audit_inputs(capture, leaf, present_ear=present_ear)
+    (capture / "verdict.txt").write_text(report, encoding="utf-8")
+    state = tmp_path / "ear-state.json"
+    audit.init_state(state)
+    jwks = tmp_path / "as-jwks.json"
+    jwks.write_text(json.dumps(PINNED_JWKS), encoding="utf-8")
+    pins = {
+        "jwks": ["--ear-jwks", str(jwks)],
+        "issuer": ["--ear-issuer", PINNED_ISSUER],
+        "profile": ["--ear-profile", PINNED_PROFILE],
+        "empty-issuer": ["--ear-issuer", ""],
+        "empty-profile": ["--ear-profile", ""],
+    }
+    return capture, state, pins
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+@pytest.mark.parametrize(
+    "given",
+    [
+        ("jwks",),
+        ("issuer",),
+        ("profile",),
+        ("empty-issuer",),
+        ("empty-profile",),
+        ("jwks", "issuer"),
+        ("jwks", "profile"),
+        ("issuer", "profile"),
+        ("jwks", "issuer", "profile"),
+    ],
+    ids="+".join,
+)
+def test_cli_never_drops_an_ear_pin_when_the_token_was_not_checked(tmp_path, capsys, leaf, given):
+    capture, state, pins = ear_capture(tmp_path, leaf, unchecked_ear_report())
+    before = state.read_bytes()
+    policy = [argument for name in given for argument in pins[name]]
+    for command in (["verdict"], ["accept", str(state)]):
+        assert main([*command, *cli_inputs(capture), *policy]) == 2
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "EAR policy" in captured.err
+    assert state.read_bytes() == before
+
+
+UNCHECKED_EAR_NOTE = "NOTE trustee-ear token present, not checked: no EAR policy was given"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+def test_cli_says_when_a_token_was_not_checked(tmp_path, capsys, leaf):
+    capture, state, _ = ear_capture(tmp_path, leaf, unchecked_ear_report())
+
+    assert main(["verdict", *cli_inputs(capture)]) == 0
+    note, result = capsys.readouterr().out.splitlines()
+    assert note == UNCHECKED_EAR_NOTE
+    assert result.startswith("RESULT-COVERAGE PASS ")
+
+    assert main(["accept", str(state), *cli_inputs(capture)]) == 0
+    note, result = capsys.readouterr().out.splitlines()
+    assert note == UNCHECKED_EAR_NOTE
+    assert result.startswith("ACCEPT accepted_entries=1 ")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+@pytest.mark.parametrize("case", ["no-token", "checked-token"])
+def test_cli_prints_no_token_note_when_nothing_was_left_unchecked(tmp_path, capsys, leaf, case):
+    checked = case == "checked-token"
+    report = present_ear_report() if checked else healthy_report()
+    capture, state, pins = ear_capture(tmp_path, leaf, report, present_ear=checked)
+    policy = [*pins["jwks"], *pins["issuer"], *pins["profile"]] if checked else []
+    for command, start in (
+        (["verdict"], "RESULT-COVERAGE PASS "),
+        (["accept", str(state)], "ACCEPT "),
+    ):
+        assert main([*command, *cli_inputs(capture), *policy]) == 0
+        (line,) = capsys.readouterr().out.splitlines()
+        assert line.startswith(start)
 
 
 def test_present_ear_rejects_nonpositive_or_changed_pinned_output_shape():
@@ -4631,6 +4759,12 @@ def test_documents_say_what_an_unchecked_ear_and_deployment_config_mean():
         assert "Version 0.5.2 pins verifier `9fea1c2`" in words
         # An unchecked token must reach the user as such, never as a passed check.
         assert "tell the user that the token was not checked" in words
+        assert UNCHECKED_EAR_NOTE in text
+        # The verifier ignores a policy when the evidence has no token; only the
+        # helper refuses that evidence.
+        assert "The verifier ignores a policy when the evidence has no token" in words
+        assert "To require a checked token, give the policy to the helper too" in words
+        assert "given to only one of the two" not in words
 
 
 def test_the_wall_clock_reads_the_system_clock(monkeypatch):

@@ -146,15 +146,24 @@ ABSENT_EAR = "SKIP trustee-ear optional appraisal absent"
 # The verifier ran without an EAR policy on evidence that carries a token: it
 # checked nothing about that token, and neither does this helper.
 UNCHECKED_EAR = "SKIP trustee-ear token present, not checked: no policy given"
+# What verdict and accept print then, so that a pass never hides it.
+UNCHECKED_EAR_NOTE = "NOTE trustee-ear token present, not checked: no EAR policy was given"
 SNP_ONLY_REGISTRY_SKIP = "SKIP registry-match (no TDX backend relay in this SNP envelope)"
 # Every check and SKIP name the pinned verifier prints. Only these names are
 # ever repeated in an error message; any other text from a report is not.
 KNOWN_CHECK_NAMES = REQUIRED_CHECKS | {
     "trustee-ear",
     "registry-match",
+    "tdx-quote",
+    "tdx-evidence-binding",
     "tdx-machine-identity",
     "backend-deployment-config",
 }
+PROTOCOL_LABEL_PASS = "PASS protocol-label report_data_input = kubetee.attestation.v2"
+REQUEST_BINDING_PASS = (
+    "PASS request-binding report_data = SHA-384(tag||framed(pkix,nonce,context))||16-zeros"
+)
+KEY_POSSESSION_PASS = "PASS key-possession spki-pin+ecdsa-p256-over-quote-report-data"
 # The InitData compared with HOST_DATA inside the signed report. Verifiers
 # before the pin printed another text for a comparison with an unsigned copy.
 DEPLOYMENT_CONFIG_PASS = (
@@ -1185,8 +1194,11 @@ def _check_label(name: str) -> str:
 EXACT_PASS_LINES: dict[str, str] = {
     "amd-signing-key": AMD_SIGNING_KEY_PASS,
     "deployment-config": DEPLOYMENT_CONFIG_PASS,
+    "key-possession": KEY_POSSESSION_PASS,
+    "protocol-label": PROTOCOL_LABEL_PASS,
     "reference-signature": REFERENCE_SIGNATURE_PASS,
     "registry-signature": REGISTRY_SIGNATURE_PASS,
+    "request-binding": REQUEST_BINDING_PASS,
     "snp-vmpl": VMPL_PASS,
     "tls-key-custody": TLS_KEY_CUSTODY_PASS,
 }
@@ -2013,11 +2025,13 @@ def verify_audit_inputs(
     ear_jwks: Any = None,
     ear_issuer: str | None = None,
     ear_profile: str | None = None,
+    notes: list[str] | None = None,
 ) -> tuple[str, int, int, dict[str, str]]:
     """Bind a report to exact bounded inputs, returning only acceptance metadata.
 
     Returns the nonce, the registry and reference versions the verifier
-    authenticated, and the input digests.
+    authenticated, and the input digests. Appends to notes what the covered
+    report left unchecked.
     """
 
     request, request_raw = _document_with_bytes(request_path, "capture request")
@@ -2068,6 +2082,9 @@ def verify_audit_inputs(
     registry_version, reference_version = _check_report_values(
         report, evidence, reference, registry
     )
+    # check_verdict allows this line only for evidence with a token and no policy.
+    if notes is not None and UNCHECKED_EAR in report.splitlines():
+        notes.append(UNCHECKED_EAR_NOTE)
     return (
         nonce,
         registry_version,
@@ -2097,6 +2114,7 @@ def accept_audit(
     ear_jwks: Any = None,
     ear_issuer: str | None = None,
     ear_profile: str | None = None,
+    notes: list[str] | None = None,
     nonce_cap: int = STATE_NONCE_CAP,
     stream_factory: Callable[[int, str], Any] = _capture_stream,
 ) -> dict[str, Any]:
@@ -2121,6 +2139,7 @@ def accept_audit(
             ear_jwks=ear_jwks,
             ear_issuer=ear_issuer,
             ear_profile=ear_profile,
+            notes=notes,
         )
         previous_floor = current["max_registry_version"]
         if version < previous_floor:
@@ -2954,10 +2973,16 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(f"CONFIG VERIFIED; all {settings} privacy settings as documented")
         elif arguments.command == "verdict":
-            verify_audit_inputs(**_audit_cli_kwargs(arguments))
+            notes: list[str] = []
+            verify_audit_inputs(notes=notes, **_audit_cli_kwargs(arguments))
+            for note in notes:
+                print(note)
             print("RESULT-COVERAGE PASS required runtime verdict checks present; state unchanged")
         else:
-            accepted = accept_audit(arguments.state, **_audit_cli_kwargs(arguments))
+            notes = []
+            accepted = accept_audit(arguments.state, notes=notes, **_audit_cli_kwargs(arguments))
+            for note in notes:
+                print(note)
             print(
                 f"ACCEPT accepted_entries={len(accepted['accepted'])} "
                 f"max_registry_version={accepted['max_registry_version']} "

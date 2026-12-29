@@ -61,8 +61,8 @@ runs it.
 Version 0.5.2 pins verifier `9fea1c2`. `deployment-config` now compares the
 InitData document in the evidence with HOST_DATA inside the signed report,
 where the verifier pinned before used an unsigned copy, and step 8 requires
-that exact line: a report made by an earlier verifier is refused. Evidence with
-an EAR token no longer needs an EAR policy (step 7). The seventeen checks, the
+that exact line: a report made by an earlier pinned verifier is refused.
+Evidence with an EAR token no longer needs an EAR policy (step 7). The seventeen checks, the
 capture and the state schema are unchanged, and a capture made with 0.3.0 or
 later is still accepted. No step runs the verifier's `verify-headers` command.
 
@@ -453,7 +453,14 @@ SKIP trustee-ear token present, not checked: no policy given
 ```
 
 The seventeen checks of step 8 do not depend on the token, so the audit can
-still pass; tell the user that the token was not checked. To have it checked,
+still pass. `verdict` and `accept` then also print this line; tell the user that
+the token was not checked:
+
+```text
+NOTE trustee-ear token present, not checked: no EAR policy was given
+```
+
+To have the token checked,
 first pin an Attestation Service JWKS independently and
 select exact issuer/profile values. Require the bounded JWKS to be valid strict
 JSON with a nonempty object `keys` list, and both strings to be nonempty. Supply
@@ -491,8 +498,9 @@ CHIP_ID/launch-measurement checks.
 For absent EAR, only exact `SKIP trustee-ear optional appraisal absent` is
 valid and no EAR policy inputs are accepted. A present EAR requires the exact
 positive line when you give the policy, and the exact not-checked line when you
-give none. Duplicate/malformed SKIPs, policy supplied for absent EAR, a policy
-given to the verifier but not to the helper or the reverse, or
+give none. The verifier ignores a policy when the evidence has no token, and its
+report then passes. To require a checked token, give the policy to the helper
+too: it rejects evidence without one. Duplicate/malformed SKIPs, a policy given to the helper for absent EAR, or
 absent/mismatched evidence-versus-report EAR conditions reject.
 
 **TLS-key custody.** With the pinned verifier, `--tls-leaf` makes

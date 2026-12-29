@@ -258,12 +258,15 @@ Not on the Hub yet.
   HOST_DATA inside the signed report. The verifier pinned before compared it
   with an unsigned copy in the same evidence. The text of the line changed, and
   the helper requires the new text exactly, so a report made by an earlier
-  verifier is refused. A saved capture is still accepted once the new verifier
-  has run on it.
+  pinned verifier is refused. A saved capture is still accepted once the new
+  verifier has run on it.
 - Evidence with an EAR token no longer needs an EAR policy. Without one the
   verifier prints that the token was not checked, and the helper accepts that
   one line only for evidence that carries a token and only when no policy was
-  given. With a policy the positive line is required, as before.
+  given. `verdict` and `accept` then print a `NOTE` line that says so. With a
+  policy the positive line is required, as before.
+- `protocol-label`, `request-binding` and `key-possession` now need the
+  verifier's exact text. Before, the helper checked only their names.
 - The seventeen required checks, the capture and the state schema are
   unchanged.
 
