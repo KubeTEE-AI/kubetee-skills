@@ -80,14 +80,30 @@ TCB_NAMES = ("bootloader", "tee", "snp", "microcode")
 TLS_KEY_CUSTODY_PASS = "PASS tls-key-custody the connection key is the quote-bound per-boot key"
 # Synthetic: the verifier recomputes the real digest over JCS(keyset).
 KEYSET_DIGEST = "sha256:" + "cd" * 32
-VERIFIER_COMMIT = "ae5fdbc9da2729111931e1225b03af8083f4aea9"
+VERIFIER_COMMIT = "9fea1c264d79be0d3d225a3b81b801b9b95214ba"
 # The commit 0.5.0 pinned while it was in development. No released version
 # pinned it, so no file names it, in either form.
 UNRELEASED_VERIFIER_COMMIT = "b4ee8308cf4be3236f19be3dbb7636ace6f7e287"
-# The last pin, which had no upstream Cargo.lock: the package carried its own.
-PREVIOUS_VERIFIER_COMMIT = "9f286f141c34b9c8792a64f95e591b217fa8196d"
-# Cargo.lock as committed upstream at VERIFIER_COMMIT.
-UPSTREAM_LOCK_SHA256 = "8e2de357c33e41a1e0d9821aaa5e965fb77514d7185b7f778fef610458e09551"
+# The superseded pins, newest first. The oldest had no upstream Cargo.lock: the
+# package carried its own.
+PREVIOUS_VERIFIER_COMMITS = (
+    "ae5fdbc9da2729111931e1225b03af8083f4aea9",
+    "9f286f141c34b9c8792a64f95e591b217fa8196d",
+)
+# Cargo.lock as committed upstream at VERIFIER_COMMIT, and at the pin before it.
+UPSTREAM_LOCK_SHA256 = "22d1b90b900453a4dd1df2250924b8d522bfaa658ed8ae8a9ef66618d7c29323"
+PREVIOUS_LOCK_SHA256 = "8e2de357c33e41a1e0d9821aaa5e965fb77514d7185b7f778fef610458e09551"
+# The pinned verifier compares the served InitData with HOST_DATA inside the
+# signed report. The line of the pin before it stood for a weaker comparison.
+DEPLOYMENT_CONFIG_PASS = (
+    "PASS deployment-config sha384(vm_config.initdata_toml)[..32] is HOST_DATA of the SNP report"
+)
+PREVIOUS_DEPLOYMENT_CONFIG_PASS = (
+    "PASS deployment-config sha384(initdata_toml) binds SNP host_data and any TDX mrconfigid"
+)
+# The three trustee-ear lines a passing report can carry, one per case.
+ABSENT_EAR = "SKIP trustee-ear optional appraisal absent"
+UNCHECKED_EAR = "SKIP trustee-ear token present, not checked: no policy given"
 # The pinned verifier's AMD lines (lib.rs verify) for a VCEK-signed report.
 AMD_CHAIN_PASS = "PASS amd-chain ark->ask->vcek + report-signature (Genoa, signing key VCEK)"
 AMD_SIGNING_KEY_PASS = "PASS amd-signing-key VCEK (accepted: VCEK)"
@@ -221,6 +237,7 @@ def healthy_report(*, registry_version=7, reference_version=REFERENCE_VERSION):
         "amd-chain": AMD_CHAIN_PASS,
         "amd-signing-key": AMD_SIGNING_KEY_PASS,
         "amd-revocation": AMD_REVOCATION_PASS,
+        "deployment-config": DEPLOYMENT_CONFIG_PASS,
         "reference-signature": "PASS reference-signature ed25519",
         "reference-anti-rollback": (
             f"PASS reference-anti-rollback version {reference_version} status active "
@@ -1695,7 +1712,7 @@ def pinned_verifier_report(reference_measurement):
         AMD_REVOCATION_PASS,
         "SKIP trustee-ear optional appraisal absent",
         "PASS request-binding report_data = SHA-384(tag||framed(pkix,nonce,context))||16-zeros",
-        "PASS deployment-config sha384(initdata_toml) binds SNP host_data and any TDX mrconfigid",
+        DEPLOYMENT_CONFIG_PASS,
         "PASS reference-signature ed25519",
         (
             f"PASS reference-anti-rollback version {REFERENCE_VERSION} status active "
@@ -1879,6 +1896,138 @@ def test_ear_report_must_match_evidence_and_duplicate_skips_fail():
             ear_present=True,
             **present_policy(),
         )
+
+
+def unchecked_ear_report():
+    return healthy_report().replace(ABSENT_EAR, UNCHECKED_EAR)
+
+
+NO_POLICY = {"ear_jwks": None, "ear_issuer": None, "ear_profile": None}
+
+
+def test_present_ear_without_any_policy_is_covered_by_the_unchecked_line():
+    assert check_verdict(
+        unchecked_ear_report(), no_tdx_guard_passed=True, ear_present=True, **NO_POLICY
+    ) == set(REQUIRED_CHECKS)
+
+
+@pytest.mark.parametrize(
+    ("report", "ear_present", "policy"),
+    [
+        # The evidence has no token, so the report is of other evidence.
+        (unchecked_ear_report(), False, NO_POLICY),
+        # The caller pinned a policy: only its positive result counts.
+        (unchecked_ear_report(), True, present_policy()),
+        # The verifier was given a policy that the helper was not told about.
+        (present_ear_report(), True, NO_POLICY),
+        # The evidence has a token that the report calls absent.
+        (healthy_report(), True, NO_POLICY),
+    ],
+    ids=["no-token", "policy-given", "pass-without-policy", "absent-line-for-a-token"],
+)
+def test_each_ear_line_is_accepted_only_in_its_own_case(report, ear_present, policy):
+    with pytest.raises(AuditError, match="^trustee-ear "):
+        check_verdict(report, no_tdx_guard_passed=True, ear_present=ear_present, **policy)
+
+
+@pytest.mark.parametrize("second", [UNCHECKED_EAR, ABSENT_EAR, PRESENT_EAR])
+def test_unchecked_ear_line_must_be_the_only_ear_outcome(second):
+    report = unchecked_ear_report().replace(UNCHECKED_EAR, UNCHECKED_EAR + "\n" + second)
+    with pytest.raises(AuditError, match="^trustee-ear must have exactly one outcome"):
+        check_verdict(report, no_tdx_guard_passed=True, ear_present=True, **NO_POLICY)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        UNCHECKED_EAR + " ",
+        UNCHECKED_EAR + " synthetic",
+        UNCHECKED_EAR.replace("no policy given", "synthetic reason"),
+        UNCHECKED_EAR.replace("token present, ", ""),
+        UNCHECKED_EAR.replace("SKIP trustee-ear ", "SKIP trustee-ear  "),
+        "SKIP trustee-ear amd-report-unverified",
+        "SKIP trustee-ear",
+    ],
+)
+def test_unchecked_ear_line_requires_the_exact_pinned_verifier_text(line):
+    report = unchecked_ear_report().replace(UNCHECKED_EAR, line)
+    with pytest.raises(AuditError, match="^unexpected SKIP for trustee-ear$"):
+        check_verdict(report, no_tdx_guard_passed=True, ear_present=True, **NO_POLICY)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        PREVIOUS_DEPLOYMENT_CONFIG_PASS,
+        "PASS deployment-config synthetic reason",
+        DEPLOYMENT_CONFIG_PASS + " ",
+        DEPLOYMENT_CONFIG_PASS + " synthetic",
+        DEPLOYMENT_CONFIG_PASS.replace("[..32]", ""),
+    ],
+    ids=["previous-pin", "free-text", "trailing-space", "suffix", "no-truncation"],
+)
+def test_deployment_config_pass_requires_the_exact_pinned_verifier_shape(line):
+    broken = healthy_report().replace(DEPLOYMENT_CONFIG_PASS, line)
+    with pytest.raises(
+        AuditError, match="^deployment-config has an invalid pinned-verifier PASS shape$"
+    ):
+        check_absent(broken)
+
+
+@pytest.mark.parametrize(
+    ("line", "error"),
+    [
+        (
+            (
+                "PASS backend-deployment-config sha384(vm_config.initdata_toml) is MRCONFIGID "
+                "of the verified quote"
+            ),
+            "^unexpected extra PASS check: backend-deployment-config$",
+        ),
+        (
+            "SKIP backend-deployment-config tdx-quote-unverified",
+            "^unexpected SKIP for backend-deployment-config$",
+        ),
+        (
+            (
+                "UNVERIFIED backend-deployment-config sha384(vm_config.initdata_toml) equals "
+                "the node's own mr_config_id, and this run verified no quote that signs it"
+            ),
+            "^unexpected or forged status line in verifier output$",
+        ),
+        (
+            "FAIL backend-deployment-config: tdx.mrconfigid != sha384(backend.initdata_toml)",
+            "^verifier output contains a FAIL check$",
+        ),
+    ],
+    ids=["pass", "skip", "unverified", "fail"],
+)
+def test_backend_deployment_config_lines_are_refused_for_a_gateway_report(line, error):
+    # The verifier prints them only for a relayed TDX node, which the guard refuses.
+    report = healthy_report().replace(DEPLOYMENT_CONFIG_PASS, DEPLOYMENT_CONFIG_PASS + "\n" + line)
+    with pytest.raises(AuditError, match=error):
+        check_absent(report)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="secure descriptors/owner modes require POSIX")
+def test_accept_takes_an_unchecked_ear_only_from_evidence_that_carries_a_token(tmp_path, leaf):
+    state = tmp_path / "state.json"
+    audit.init_state(state)
+    before = state.read_bytes()
+    for name, present_ear in (("absent", False), ("present", True)):
+        inputs = tmp_path / name
+        write_audit_inputs(inputs, leaf, present_ear=present_ear)
+        (inputs / "verdict.txt").write_text(unchecked_ear_report(), encoding="utf-8")
+        if not present_ear:
+            with pytest.raises(AuditError, match="^trustee-ear "):
+                audit.accept_audit(state, **accept_paths(inputs), now=NOW)
+            assert state.read_bytes() == before
+        else:
+            with pytest.raises(AuditError, match="^trustee-ear "):
+                audit.accept_audit(state, **accept_paths(inputs), now=NOW, **present_policy())
+            assert state.read_bytes() == before
+            accepted = audit.accept_audit(state, **accept_paths(inputs), now=NOW)["accepted"]
+            assert [entry["nonce"] for entry in accepted] == [FRESH]
 
 
 def test_present_ear_rejects_nonpositive_or_changed_pinned_output_shape():
@@ -3245,10 +3394,10 @@ def test_verifier_lock_provenance_and_runbook_build_contract():
         "schema": "kubetee.verifier-build-provenance/2",
         "upstream_url": "https://github.com/KubeTEE-AI/kubetee-attestation-verifier",
         "upstream_commit": commit,
-        "upstream_license": "Apache-2.0",
+        "upstream_license": "PolyForm-Shield-1.0.0",
         "upstream_license_path": "LICENSE",
         "upstream_cargo_toml_sha256": (
-            "791c9c4cf07f52fa36a10f61fc227152fcda25980b12230c78384d13cd45388a"
+            "35c9c4a7c14e419a32687ad1f137ec754d8c1bc11238b026f9b586b47660b9ca"
         ),
         "upstream_cargo_lock_present": True,
         "upstream_cargo_lock_sha256": UPSTREAM_LOCK_SHA256,
@@ -3330,12 +3479,13 @@ def test_every_verifier_pin_site_names_the_pinned_commit():
     )
     assert f"`{VERIFIER_COMMIT}`" in skill
     assert f"`{VERIFIER_COMMIT}`" in runbook
-    # The superseded pin is named only in the version notes, by its short form,
+    # A superseded pin is named only in the version notes, by its short form,
     # never in a command.
-    for block in shell_blocks:
-        assert PREVIOUS_VERIFIER_COMMIT[:7] not in block
-    for text in (skill, runbook):
-        assert PREVIOUS_VERIFIER_COMMIT not in text
+    for previous in PREVIOUS_VERIFIER_COMMITS:
+        for block in shell_blocks:
+            assert previous[:7] not in block
+        for text in (skill, runbook, json.dumps(provenance)):
+            assert previous not in text
 
     provenance_doc = (package.parents[1] / "docs" / "PROVENANCE.md").read_text()
     compatibility_doc = (package.parents[1] / "docs" / "COMPATIBILITY.md").read_text()
@@ -3352,8 +3502,15 @@ def test_every_verifier_pin_site_names_the_pinned_commit():
     assert f"`{VERIFIER_COMMIT[:7]}`" in compatibility_doc
     licence = "https://github.com/KubeTEE-AI/kubetee-attestation-verifier/blob/{}/LICENSE"
     assert licence.format(VERIFIER_COMMIT) in provenance_doc
-    assert licence.format(PREVIOUS_VERIFIER_COMMIT) not in provenance_doc
+    for previous in PREVIOUS_VERIFIER_COMMITS:
+        assert previous not in provenance_doc
+    assert (
+        "The upstream verifier and workspace members are licensed under the PolyForm"
+        in " ".join(provenance_doc.split())
+    )
     assert UPSTREAM_LOCK_SHA256 in provenance_doc
+    for text in (skill, runbook, json.dumps(provenance), provenance_doc):
+        assert PREVIOUS_LOCK_SHA256 not in text
     assert "verifier-Cargo.lock" not in provenance_doc.replace(
         "no longer ships `verifier-Cargo.lock`", ""
     )
@@ -4459,7 +4616,21 @@ def test_documents_describe_the_crl_request_and_the_offline_option():
     assert "never add `--accept-signing-key`" in words.lower()
     # The declared network scope names the new outbound request.
     assert "AMD's certificate revocation list" in skill.split("---")[1]
-    assert 'version: "0.5.1"' in skill.split("---")[1]
+    assert 'version: "0.5.2"' in skill.split("---")[1]
+
+
+def test_documents_say_what_an_unchecked_ear_and_deployment_config_mean():
+    package = SCRIPT_DIR.parent
+    runbook = (package / "references" / "verification-runbook.md").read_text()
+    skill = (package / "SKILL.md").read_text()
+    assert f"```text\n{UNCHECKED_EAR}\n```" in runbook
+    assert f"```text\n{DEPLOYMENT_CONFIG_PASS}\n```" in runbook
+    assert PREVIOUS_DEPLOYMENT_CONFIG_PASS not in runbook
+    for text in (skill, runbook):
+        words = " ".join(text.split())
+        assert "Version 0.5.2 pins verifier `9fea1c2`" in words
+        # An unchecked token must reach the user as such, never as a passed check.
+        assert "tell the user that the token was not checked" in words
 
 
 def test_the_wall_clock_reads_the_system_clock(monkeypatch):
